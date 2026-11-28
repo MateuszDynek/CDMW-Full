@@ -18,6 +18,7 @@ COMPACT_CATEGORY_ORDER = ("Assets", "Authoring", "Utilities")
 COMPACT_TOOL_SPECS = (
     CompactToolSpec("archive_browser", "Browse Archives", "Assets", "folder"),
     CompactToolSpec("new_item_studio", "Create New Item", "Assets", "add"),
+    CompactToolSpec("abyss_gear_studio", "Abyss Gear Studio", "Assets", "add"),
     CompactToolSpec("model_library", "Model Library", "Assets", "model"),
     CompactToolSpec("item_icons", "Item Icons", "Assets", "image"),
     CompactToolSpec("mesh_editor", "Mesh Editor", "Authoring", "mesh"),

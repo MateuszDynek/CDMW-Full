@@ -6,6 +6,7 @@ this module neither imports that parser nor claims manager/runtime validation.
 The 2.05 shop value's raw_h byte follows dmm-parser 9778425d672b.
 """
 from cdmw.core.item_layout import read_item_layout
+from cdmw.core.iteminfo_stats import equipment_passive_skills
 from cdmw.core.new_item_record import Cursor, RecordError
 
 
@@ -76,9 +77,17 @@ def item_patches(source, final):
     before, after = read_item_layout(source), read_item_layout(final)
     if before.generation != after.generation or set(before.fields) != set(after.fields):
         raise RecordError('DMM V3: incompatible ItemInfo layouts.')
+    # Also enforce the manager's limit when the clone inherits the list unchanged.
+    passive = equipment_passive_skills(after)
+    if len(passive) > 4:
+        raise RecordError('DMM V3: at most four equipment passive skills are supported.')
     patches = []
     for field in after.fields:
         if field == '_key' or before.data(field) == after.data(field):
+            continue
+        if field == '_equipPassiveSkillList':
+            patches.append(dict(path='equip_passive_skill_list',
+                                new=[dict(skill=entry.skill_key, level=entry.level) for entry in passive]))
             continue
         reader = Cursor(after.data(field))
         if field in _SCALARS:
@@ -96,11 +105,6 @@ def item_patches(source, final):
             path, value = 'price_list', array(reader, price)
         elif field == '_dropDefaultData':
             path, value = 'drop_default_data', drop_default(reader)
-        elif field == '_equipPassiveSkillList':
-            path = 'equip_passive_skill_list'
-            value = array(reader, lambda r: record(r, (('skill', 'I'), ('level', 'I'))))
-            if len(value) > 4:
-                raise RecordError('DMM V3: at most four equipment passive skills are supported.')
         elif field == '_repairDataList':
             path = 'repair_data_list'
             value = array(reader, lambda r: record(r, (('resource_item_info', 'I'), ('repair_value', 'H'),
@@ -112,10 +116,6 @@ def item_patches(source, final):
             raise RecordError(f'DMM V3 cannot represent the changed ItemInfo field {field}. Use the existing export.')
         reader.finish()
         patches.append(dict(path=path, new=value))
-    # Inherited over-cap lists also exceed the manager guide's supported scope.
-    passive = Cursor(after.data('_equipPassiveSkillList'))
-    if passive.count() > 4:
-        raise RecordError('DMM V3: at most four equipment passive skills are supported.')
     return patches
 
 

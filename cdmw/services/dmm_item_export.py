@@ -33,6 +33,21 @@ def _clone(source_key, new_key, patches):
     return dict(op='clone_record', source_key=source_key, new_key=new_key, patches=patches)
 
 
+def localization_intents(source, final, owned):
+    before, after = source.index(), final.index()
+    if (len(before) != len(source.entries) or len(after) != len(final.entries)
+            or any(after.get(key) != value for key, value in before.items())):
+        raise RecordError('DMM V3: existing localization changed or has duplicate keys.')
+    intents = []
+    for key in sorted(set(after) - set(before)):
+        row = after[key]
+        if (not key.isascii() or not key.isdecimal() or str(int(key)) != key
+                or row.reserved or int(key) >> 32 not in owned or int(key) & 0xffffffff not in (0x70, 0x71)):
+            raise RecordError('DMM V3: unsupported localization identity.')
+        intents.append(dict(op='new_record', entry=key, key=row.category, field='value', new=row.text))
+    return sorted(intents, key=lambda intent: int(intent['entry']))
+
+
 def _patches(before, after):
     return [dict(path=name, new=value) for name, value in after.items() if before[name] != value]
 
@@ -224,17 +239,7 @@ def build_field_json(export, title, *, stop_event=None):
         if intents:
             targets.append(dict(file=family + '.pabgb', intents=intents))
     for language, (source, final) in sorted(locales.items()):
-        before, after = source.index(), final.index()
-        if (len(before) != len(source.entries) or len(after) != len(final.entries)
-                or any(after.get(key) != value for key, value in before.items())):
-            raise RecordError('DMM V3: existing localization changed or has duplicate keys.')
-        intents = []
-        for key in sorted(set(after) - set(before), key=int):
-            row = after[key]
-            if (not key.isascii() or not key.isdecimal() or str(int(key)) != key
-                    or row.reserved or int(key) >> 32 not in owned or int(key) & 0xffffffff not in (0x70, 0x71)):
-                raise RecordError('DMM V3: unsupported localization identity.')
-            intents.append(dict(op='new_record', entry=key, key=row.category, field='value', new=row.text))
+        intents = localization_intents(source, final, owned)
         if intents:
             targets.append(dict(file=f'localizationstring_{language}.paloc', intents=intents))
     if not targets:

@@ -52,7 +52,7 @@ from cdmw.core.action_chart_binary import (
     retarget_chart_string,
     set_animation_resources,
     socket_event_payload,
-    walk_frame_events,
+    walk_chart_frame_events,
 )
 from cdmw.domain.archives.mutation import ArchivePatchRequest
 from cdmw.domain.cancellation import raise_if_cancelled
@@ -458,7 +458,7 @@ def string_rows(chart: ActionChart, data: bytes, table: int) -> tuple[StringRow,
     elif any(ref_table == table for refs in FRAME_EVENT_REFERENCES.values() for _r, _o, ref_table in refs):
         uses = [0] * len(raw)
         try:
-            events = walk_frame_events(data, chart.frame_event_buffer) if chart.frame_event_buffer else ()
+            events = walk_chart_frame_events(chart, data) if chart.frame_event_buffer else ()
         except ActionChartError:
             events = ()
         for event in events:
@@ -591,7 +591,7 @@ def apply_action_chart_edits(
             raise ActionChartError("this chart has no frame events to edit")
         # Every event must have a known size before any is changed, so a chart from
         # another game version is refused rather than written at a wrong offset.
-        walk_frame_events(patched, current.frame_event_buffer)
+        walk_chart_frame_events(current, patched)
     for edit in request.events:
         patched = apply_event_edits(patched, [EventEdit(edit.animation, edit.event, edit.field, edit.value)],
                                     only_this_animation=edit.only_this_animation, virtual_path=virtual_path)

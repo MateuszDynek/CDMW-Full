@@ -581,6 +581,11 @@ class ShellToolTabsMixin:
         tab.setObjectName("translation_studio")
         return tab
 
+    def _create_abyss_gear_studio_tab(self) -> QWidget:
+        from cdmw.ui.abyss_gear_studio import AbyssGearStudio
+
+        return AbyssGearStudio(self.archive.archive_package_root_edit.text, parent=self)
+
     def _create_new_item_studio_tab(self) -> QWidget:
         """Clone an equipment item into a brand-new one, then export or install it.
 
@@ -859,6 +864,9 @@ class ShellToolTabsMixin:
         self.new_item_studio_tab = self._add_lazy_shell_tool(
             "Create New Item", "new_item_studio", self._create_new_item_studio_tab
         )
+        self.abyss_gear_studio_tab = self._add_lazy_shell_tool(
+            "Abyss Gear Studio", "abyss_gear_studio", self._create_abyss_gear_studio_tab
+        )
         self._schedule_new_item_rust_prewarm()
         self.replace_assistant_tab = self._add_lazy_shell_tool(
             "Texture Replacer",
@@ -926,6 +934,9 @@ class ShellToolTabsMixin:
         self._register_detachable_tool("text_search", self.text_search_tab, "Text Search")
         self._register_detachable_tool("item_icons", self.item_icons_tab, "Icon Creator")
         self._register_detachable_tool("new_item_studio", self.new_item_studio_tab, "Create New Item")
+        self._register_detachable_tool(
+            "abyss_gear_studio", self.abyss_gear_studio_tab, "Abyss Gear Studio", detachable=False,
+        )
         self._register_detachable_tool("mod_management", self.mod_management_tab, "Mod Management")
         self._register_detachable_tool("placement_studio", self.placement_studio_tab, "Placement & Animations")
         self._register_detachable_tool("speed_prefabs", self.speed_prefabs_tab, "Speed & Prefabs")
