@@ -632,6 +632,7 @@ class MeshDirectOutputWorker(QObject):
                     raise ValueError("Hairstyles require Build Mod → DMM Archive Group or DMM Loose Mod.")
                 rebuilt, report = self.service.rebuild_result_from_snapshot(snapshot)
                 use_additive = self.hair_export_mode != "add_full"
+                notes: list[str] = []
                 if self.send_to_dmm_mods is not None:
                     title = (
                         str(getattr(self.package_info, "title", "") or "").strip()
@@ -643,6 +644,7 @@ class MeshDirectOutputWorker(QObject):
                         export_kwargs = {
                             "stop_event": self.stop_event,
                             "on_log": lambda message: self.progress_changed.emit(self.request_id, 25, message),
+                            "notes": notes,
                         }
                         if self.package_info is not None:
                             export_kwargs["package_info"] = self.package_info
@@ -655,7 +657,7 @@ class MeshDirectOutputWorker(QObject):
                         export_hair_package(snapshot, rebuilt, self.entry, staged_dir, **export_kwargs)
 
                     output, _replaced = export_hair_to_dmm(
-                        self.send_to_dmm_mods, title, _export_staged, stop_event=self.stop_event,
+                        self.send_to_dmm_mods, title, _export_staged, stop_event=self.stop_event, notes=notes,
                     )
                     zip_path = None
                 else:
@@ -664,6 +666,7 @@ class MeshDirectOutputWorker(QObject):
                     export_kwargs = {
                         "stop_event": self.stop_event,
                         "on_log": lambda message: self.progress_changed.emit(self.request_id, 25, message),
+                        "notes": notes,
                     }
                     if self.package_info is not None:
                         export_kwargs["package_info"] = self.package_info
@@ -680,7 +683,7 @@ class MeshDirectOutputWorker(QObject):
                     zip_path = candidate_zip if (self.create_zip and candidate_zip.is_file()) else None
                 result = MeshDirectOutputResult(
                     kind=self.kind, output_path=output, manager_profile="dmm",
-                    rebuild_report=report, zip_path=zip_path,
+                    rebuild_report=report, zip_path=zip_path, notes=tuple(notes),
                 )
                 result = self._register_saved_work(snapshot, result)
                 self.completed.emit(self.request_id, result)
@@ -752,6 +755,18 @@ class MeshDirectOutputWorker(QObject):
                 requests.append(ArchivePatchRequest(entry, rebuilt.data))
                 reports.append(component_report)
                 written.append((entry, component))
+            if editing_set and (snapshot.archive_refit_context.material_colours or snapshot.archive_refit_context.emissions):
+                # Material colours and Glow of the set's pieces: each piece's own material file,
+                # plus any glow map the Glow writer made for a material without one.
+                from cdmw.services.mesh_material_colours import item_set_material_files
+                taken = {str(request.entry.path).replace("\\", "/").casefold() for request in requests}
+                for owner, colour_entry, _original, data, extras in item_set_material_files(
+                        snapshot.archive_refit_context, self.stop_event):
+                    if str(colour_entry.path).replace("\\", "/").casefold() in taken:
+                        raise ValueError(f"{colour_entry.path} is already part of this mod; its colours cannot change it as well.")
+                    requests.append(ArchivePatchRequest(colour_entry, data))
+                    for file in extras:
+                        additions.append(ArchiveAddRequest(Path(owner.entry.pamt_path), file.path, file.data))
             if self.inherited_archive_outputs:
                 from cdmw.services.mesh_archive_results import ADDED_RESULT_NOTE
                 from cdmw.services.archive_read_service import read_archive_entry_data

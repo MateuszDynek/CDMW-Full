@@ -1,7 +1,7 @@
 # Crimson Desert Mod Workbench
 
 [![Windows build](https://img.shields.io/github/actions/workflow/status/Ratty123/CDMW-Full/windows-build.yml?branch=main&style=flat-square&logo=github&label=Windows%20build)](https://github.com/Ratty123/CDMW-Full/actions/workflows/windows-build.yml)
-![version](https://img.shields.io/badge/version-0.12.0--alpha.7-1f6feb?style=flat-square)
+![version](https://img.shields.io/badge/version-0.12.0--alpha.7--hotfix.2-1f6feb?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-Windows%2011%20x64-555555?style=flat-square)
 [![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)](LICENSE)
 
@@ -14,7 +14,7 @@ DMM mod packages.
 · [Release history](CHANGELOG.md) · [Research reference](docs/crimson-desert-research.md)
 · [Report a problem](https://github.com/Ratty123/CDMW-Full/issues)
 
-`0.12.0-alpha.7` is the current source version. For browsing and extraction only,
+`0.12.0-alpha.7-hotfix.2` is the current source version. For browsing and extraction only,
 see the smaller, read-only [CDMW Lite](https://github.com/Ratty123/CDMW-Lite).
 
 ## Features
@@ -58,7 +58,7 @@ Settings stay beside the executable, and app-managed files (caches, projects, an
 ## Documentation and languages
 
 Workflow guides live on the [GitHub Wiki](https://github.com/Ratty123/CDMW-Full/wiki)
-(available in [14 built-in languages](https://github.com/Ratty123/CDMW-Full/wiki/Languages))
+(available in [13 built-in languages](https://github.com/Ratty123/CDMW-Full/wiki/Languages))
 and under **Help > Documentation**.
 
 Change the interface language or import a custom language pack in **Settings > Appearance**

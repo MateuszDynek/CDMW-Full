@@ -92,8 +92,12 @@ ANIMATION_ARRAYS = (
 #: still use it, so a chart that does not decode in the current layout is read in this one.
 ANIMATION_ARRAYS_2_04 = tuple(
     (name, 0x94 if name == "aiMoveSpeedInfoArray" else width) for name, width in ANIMATION_ARRAYS)
-#: Layouts tried in order; the name ends up on `ActionChart.array_layout`.
-_ARRAY_LAYOUTS = (("2.05", ANIMATION_ARRAYS), ("2.04", ANIMATION_ARRAYS_2_04))
+#: Layouts tried in order; `(name, arrays, has_share_value)` ends up on `ActionChart.array_layout`.
+_ARRAY_LAYOUTS = (
+    ("2.06", ANIMATION_ARRAYS, False),
+    ("2.05", ANIMATION_ARRAYS, True),
+    ("2.04", ANIMATION_ARRAYS_2_04, True),
+)
 
 #: Frame event kinds, indexed by the u16 at the start of each event. Read from the
 #: client factory switch (185 cases) by the RTTI class each case constructs, minus
@@ -154,25 +158,28 @@ FRAME_EVENT_HEADER_SIZE = 12
 #: has one size, and these sizes walk every frame-event and key-guide buffer of the
 #: 558 charts to their last byte. A kind missing here has never been seen.
 FRAME_EVENT_SIZES = {
-    0: 16, 1: 16, 2: 16, 3: 16, 4: 108, 5: 44, 6: 16, 7: 308, 8: 16, 9: 44, 10: 84, 11: 264,
+    0: 16, 1: 16, 2: 16, 3: 16, 4: 108, 5: 52, 6: 16, 7: 308, 8: 16, 9: 44, 10: 84, 11: 264,
     12: 32, 13: 24, 14: 116, 15: 32, 17: 20, 18: 20, 19: 32, 20: 24, 21: 24, 22: 28, 23: 16,
     24: 12, 25: 244, 26: 24, 27: 16, 29: 20, 30: 16, 31: 12, 32: 16, 33: 16, 35: 24, 36: 16,
     37: 148, 38: 24, 39: 256, 40: 32, 41: 12, 42: 20, 43: 24, 44: 96, 45: 20, 46: 16, 47: 44,
-    48: 56, 49: 20, 50: 28, 51: 48, 52: 12, 53: 56, 54: 24, 55: 56, 57: 360, 58: 64, 59: 368,
+    48: 56, 49: 20, 50: 28, 51: 48, 52: 12, 53: 56, 54: 24, 55: 56, 57: 360, 58: 60, 59: 368,
     61: 32, 62: 32, 63: 24, 64: 16, 65: 16, 66: 32, 67: 236, 68: 120, 69: 24, 70: 48, 71: 60,
     72: 40, 73: 16, 75: 60, 76: 76, 77: 20, 78: 28, 79: 40, 80: 32, 81: 20, 82: 72, 83: 16,
     84: 24, 85: 16, 87: 20, 89: 60, 91: 24, 92: 16, 93: 24, 94: 24, 95: 20, 96: 36, 97: 28,
-    98: 28, 99: 68, 100: 20, 102: 24, 103: 52, 104: 36, 111: 16, 112: 20, 113: 588, 114: 340,
+    98: 28, 99: 68, 100: 20, 102: 28, 103: 52, 104: 36, 111: 16, 112: 20, 113: 588, 114: 340,
     115: 48, 116: 12, 117: 20, 118: 28, 121: 28, 122: 16, 123: 16, 124: 36, 125: 32, 126: 52,
-    127: 24, 128: 44, 129: 36, 130: 24, 131: 216, 132: 36, 133: 40, 134: 16, 136: 44, 137: 32,
+    127: 24, 128: 44, 129: 36, 130: 24, 131: 220, 132: 36, 133: 40, 134: 16, 136: 44, 137: 32,
     138: 12, 139: 52, 140: 12, 141: 24, 144: 40, 145: 40, 146: 24, 147: 44, 148: 60, 149: 20,
-    150: 28, 152: 68, 153: 12, 156: 188, 157: 20, 158: 12, 160: 16, 161: 56, 162: 84, 163: 76,
+    150: 28, 152: 68, 153: 12, 156: 188, 157: 20, 158: 12, 160: 16, 161: 68, 162: 84, 163: 76,
     164: 16, 165: 24, 166: 52, 167: 16, 168: 16, 170: 16, 171: 20, 173: 16, 174: 12, 176: 40,
-    179: 24, 182: 20,
+    178: 16, 179: 24, 182: 20,
 }
-
-# The 2.06 weapon charts omit ShareValue and use these two differing event widths.
-_FRAME_EVENT_SIZES_2_06 = {**FRAME_EVENT_SIZES, 58: 60, 102: 28}
+_FRAME_EVENT_SIZES_3732 = {
+    **{kind: size for kind, size in FRAME_EVENT_SIZES.items() if kind != 178},
+    5: 44, 58: 64, 131: 216, 161: 56,
+}
+_FRAME_EVENT_SIZES_LEGACY = {**_FRAME_EVENT_SIZES_3732, 102: 24}
+_FRAME_EVENT_SIZE_TABLES = (FRAME_EVENT_SIZES, _FRAME_EVENT_SIZES_3732, _FRAME_EVENT_SIZES_LEGACY)
 
 #: u16 string-table indices inside event payloads: kind -> ((role, byte offset, table), ...).
 #: Each field indexes its table (or holds 0xFFFF) in every shipped event of its kind and
@@ -301,9 +308,8 @@ class ActionChart:
     key_guide_events: tuple[FrameEventRef, ...] = ()
     child_events: tuple[FrameEventRef, ...] = ()
     counts: Mapping[str, int] = field(default_factory=dict)
-    #: Which game's chart layout was read ("2.06", "2.05" or "2.04").
-    #: A chart with no aiMoveSpeedInfo record reads the same in both and reports "2.05".
-    array_layout: str = "2.05"
+    #: Which game's AnimationInfo / ShareValue layout the chart was read with ("2.06", "2.05", or "2.04").
+    array_layout: str = "2.06"
 
     @property
     def explained_bytes(self) -> int:
@@ -411,18 +417,18 @@ def decode_action_chart(data: bytes, *, virtual_path: str = "") -> ActionChart:
 
 
 def _decode_chart(data: bytes) -> ActionChart:
-    """Read a chart in the current game's layout, else in the 2.04 one; report the current error."""
+    """Read a chart in the current game's layout, else fall back to 2.05/2.04; report the current error."""
 
     first_error: Optional[ActionChartError] = None
-    for name, arrays in _ARRAY_LAYOUTS:
+    for name, arrays, has_share_value in _ARRAY_LAYOUTS:
         try:
-            return _decode_chart_layout(data, arrays, name)
+            return _decode_chart_layout(data, arrays, name, has_share_value=has_share_value)
         except ActionChartError as error:
             first_error = first_error or error
     raise first_error
 
 
-def _decode_chart_layout(data: bytes, animation_arrays, array_layout: str) -> ActionChart:
+def _decode_chart_layout(data: bytes, animation_arrays, array_layout: str, *, has_share_value: bool = True) -> ActionChart:
     stream = _Stream(data)
     animations = []
     animation_count = stream.scalar("I", "animation count")
@@ -454,7 +460,7 @@ def _decode_chart_layout(data: bytes, animation_arrays, array_layout: str) -> Ac
     stream.scalar("f", "f32 rate B")
     end_behavior = stream.scalar("B", "isEndBehaviorActionChart")
     npc_schedule = stream.scalar("B", "isNPCScheduleActionChart")
-    if array_layout != "2.06":
+    if has_share_value:
         stream.strings("ShareValue string table")
         share_counts = struct.unpack("<10H", data[stream.pos:stream.pos + 20]) if stream.pos + 20 <= len(data) else ()
         stream.records(1, 20, "ShareValue CountInfo")
@@ -587,18 +593,14 @@ def socket_event_payload(data: bytes, event: FrameEvent) -> SocketEventPayload:
     return SocketEventPayload(*struct.unpack_from("<fIHHHBBBb", data, event.offset + FRAME_EVENT_HEADER_SIZE))
 
 
-def walk_frame_events(data: bytes, buffer: ChartSpan, *, guide_target_size: int = 24,
-                      layout_2_06: bool = False) -> tuple[FrameEvent, ...]:
-    """Every event in a frame-event buffer, in order, using `FRAME_EVENT_SIZES`."""
-
+def _walk_frame_events_with_sizes(data: bytes, buffer: ChartSpan, sizes: Mapping[int, int]) -> tuple[FrameEvent, ...]:
     events = []
     at = 0
-    sizes = _FRAME_EVENT_SIZES_2_06 if layout_2_06 else FRAME_EVENT_SIZES
     while at < buffer.size:
         if at + FRAME_EVENT_HEADER_SIZE > buffer.size:
             raise ActionChartError(f"truncated frame event header at buffer offset {at}")
         kind, _, _, flags = struct.unpack_from("<4H", data, buffer.offset + at)
-        size = guide_target_size if kind == 102 and not layout_2_06 else sizes.get(kind)
+        size = sizes.get(kind)
         if size is None:
             raise ActionChartError(f"frame event kind {kind} at buffer offset {at} has no known size")
         events.append(FrameEvent(buffer.offset + at, kind, flags))
@@ -608,7 +610,27 @@ def walk_frame_events(data: bytes, buffer: ChartSpan, *, guide_target_size: int 
     return tuple(events)
 
 
-def walk_chart_frame_events(chart: ActionChart, data: bytes) -> tuple[FrameEvent, ...]:
+def walk_frame_events(data: bytes, buffer: ChartSpan, *, guide_target_size: int | None = None,
+                      layout_2_06: bool | None = None) -> tuple[FrameEvent, ...]:
+    """Read the event buffer with the indicated layout or try the known tables in order."""
+    if layout_2_06 is True:
+        return _walk_frame_events_with_sizes(data, buffer, FRAME_EVENT_SIZES)
+    if layout_2_06 is False or guide_target_size is not None:
+        sizes = _FRAME_EVENT_SIZES_LEGACY
+        if guide_target_size is not None:
+            sizes = {**sizes, 102: guide_target_size}
+        return _walk_frame_events_with_sizes(data, buffer, sizes)
+    first_error: Optional[ActionChartError] = None
+    for sizes in _FRAME_EVENT_SIZE_TABLES:
+        try:
+            return _walk_frame_events_with_sizes(data, buffer, sizes)
+        except ActionChartError as error:
+            first_error = first_error or error
+    assert first_error is not None
+    raise first_error
+
+
+def walk_chart_frame_events(chart: ActionChart, data: bytes, *, current_only: bool = False) -> tuple[FrameEvent, ...]:
     """Qualify the full frame buffer against all animation and child references."""
     buffer = chart.frame_event_buffer
     if buffer is None:
@@ -618,11 +640,10 @@ def walk_chart_frame_events(chart: ActionChart, data: bytes) -> tuple[FrameEvent
     references.update(buffer.offset + ref.dword_offset * 4 for ref in chart.child_events)
     matches = []
     errors = []
-    # GuideTargetIK is 24 bytes in older data and 28 in the verified 3732 charts.
-    layout_2_06 = chart.array_layout == "2.06"
-    for size in ((28,) if layout_2_06 else (24, 28)):
+    size_tables = (FRAME_EVENT_SIZES,) if current_only else _FRAME_EVENT_SIZE_TABLES
+    for sizes in size_tables:
         try:
-            events = walk_frame_events(data, buffer, guide_target_size=size, layout_2_06=layout_2_06)
+            events = _walk_frame_events_with_sizes(data, buffer, sizes)
             if not references.issubset(event.offset for event in events):
                 raise ActionChartError("a frame event reference does not land on a record boundary")
         except ActionChartError as exc:
@@ -640,12 +661,12 @@ def walk_chart_frame_events(chart: ActionChart, data: bytes) -> tuple[FrameEvent
 def decode_projectile_chart(data: bytes) -> ActionChart:
     """Qualify the 2.06 weapon-chart layout for constrained Projectile edits."""
     data = bytes(data)
-    chart = _decode_chart_layout(data, ANIMATION_ARRAYS, "2.06")
+    chart = _decode_chart_layout(data, ANIMATION_ARRAYS, "2.06", has_share_value=False)
     if chart.key_guide_events or chart.key_guide_event_buffer.size:
         raise ActionChartError("The 2.06 Projectile writer requires an empty key-guide event buffer")
     if chart.frame_event_buffer.size % 4:
         raise ActionChartError("The 2.06 frame event buffer is not dword-sized")
-    walk_chart_frame_events(chart, data)
+    walk_chart_frame_events(chart, data, current_only=True)
     return chart
 
 
@@ -827,7 +848,8 @@ def _string_index(data: bytes, chart: ActionChart, table: int, value: str) -> tu
     return patched, _decode_chart(patched), len(raw)
 
 
-def _patch_fields(data: bytes, chart: ActionChart, fields: Sequence[tuple[int, str, object]]) -> bytes:
+def _patch_fields(data: bytes, chart: ActionChart, fields: Sequence[tuple[int, str, object]], *,
+                  projectile_layout: bool = False) -> bytes:
     """Write fixed-size values in place and prove only those bytes changed."""
 
     buffer = bytearray(data)
@@ -840,7 +862,7 @@ def _patch_fields(data: bytes, chart: ActionChart, fields: Sequence[tuple[int, s
     for index, (left, right) in enumerate(zip(data, patched)):
         if left != right and not allowed[index]:
             raise ActionChartError(f"byte {index} changed outside the edited fields")
-    after = decode_projectile_chart(patched) if chart.array_layout == "2.06" else _decode_chart(patched)
+    after = decode_projectile_chart(patched) if projectile_layout else _decode_chart(patched)
     if [(span.name, span.offset, span.size) for span in after.spans] != [(span.name, span.offset, span.size) for span in chart.spans]:
         raise ActionChartError("the chart's sections changed after a field edit")
     return patched
@@ -918,11 +940,8 @@ def _copy_event(data: bytes, chart: ActionChart, animation: int, event: int) -> 
     changed = set(range(buffer.offset - 4, buffer.offset)) | set(range(ref.offset + 8, ref.offset + 12))
     if any(patched[index] != data[index] for index in range(end) if index not in changed) or patched[end + size:] != data[end:]:
         raise ActionChartError("copying the event changed other bytes")
-    if chart.array_layout == "2.06":
-        after = decode_projectile_chart(patched)
-    else:
-        after = _decode_chart(patched)
-        walk_chart_frame_events(after, patched)
+    after = _decode_chart(patched)
+    walk_chart_frame_events(after, patched)
     return patched, after
 
 
@@ -957,7 +976,8 @@ def retarget_projectile_event(data: bytes, animation: int, event: int, projectil
         data, chart = _copy_event(data, chart, animation, event)
         ref = chart.animations[animation].events[event]
         payload = frame_event_at(chart, data, ref)
-    return _patch_fields(data, chart, [(payload.offset + FRAME_EVENT_HEADER_SIZE, "I", projectile_key)])
+    return _patch_fields(data, chart, [(payload.offset + FRAME_EVENT_HEADER_SIZE, "I", projectile_key)],
+                         projectile_layout=True)
 
 
 def apply_event_edits(data: bytes, edits: Iterable[EventEdit], *, only_this_animation: bool = True,

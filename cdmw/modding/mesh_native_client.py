@@ -43,6 +43,26 @@ def _native_backend_id() -> str:
     return str(import_module("cdmw.modding.mesh_native_core").NATIVE_MESH_CORE_BACKEND_ID)
 
 
+#: The Windows stdout pipe holds a whole ordinary reply. With the default 4 KiB pipe the
+#: service wrote a reply one buffer at a time, and the reader took each piece only once
+#: it had the GIL again: a 370 KiB Morph state that the core made in 10 ms took 5-6 s to
+#: read beside three busy Python threads (measured outside the app on the Demenissian
+#: Council Robes, 2026-11-23). In the app those replies were 40 MB, from the Parts'
+#: material attributes, which now travel as tokens (mesh_native_attr_tokens); a reply
+#: larger than this pipe still works, a buffer at a time. Memory is used only by bytes
+#: waiting in the pipe.
+_WINDOWS_STDOUT_PIPE_BYTES = 8 * 1024 * 1024
+
+
+def _windows_stdout_pipe() -> tuple[int, int]:
+    """``(read_fd, write_fd)`` of an anonymous pipe with a large buffer."""
+
+    import _winapi
+
+    read_handle, write_handle = _winapi.CreatePipe(None, _WINDOWS_STDOUT_PIPE_BYTES)
+    return msvcrt.open_osfhandle(read_handle, os.O_RDONLY), msvcrt.open_osfhandle(write_handle, 0)
+
+
 #: Replies still owed by jobs that timed out or were cancelled. Past this many the
 #: service is taken to be stuck, not slow, and ended.
 _MAX_LATE_REPLIES = 3
@@ -118,7 +138,13 @@ class NativeMeshCoreServiceClient:
         self._close_process_streams_locked(process)
 
     def _close_process_streams_locked(self, process: object) -> None:
+        own_stdout = self._stdout_stream
         self._stdout_stream = None
+        if own_stdout is not None and own_stdout is not getattr(process, "stdout", None):
+            try:
+                own_stdout.close()  # type: ignore[attr-defined]
+            except (OSError, ValueError, AttributeError):
+                pass
         self._stdout_buffer.clear()
         for stream in (
             getattr(process, "stdin", None),
@@ -277,6 +303,26 @@ class NativeMeshCoreServiceClient:
                 continue
             return line
 
+    def _take_late_replies_locked(self, timeout_seconds: float, *,
+                                  stop_event: threading.Event | None) -> None:
+        """Read the replies owed by given-up jobs before the next request is written.
+
+        The service writes each reply whole before it reads its next request, and on
+        Windows stdout is read only while a reply is awaited. A late reply larger than
+        the stdout pipe holds (a large set's Morph state) left the service blocked on
+        that write; the next request, larger than what stdin still held, then blocked
+        too, under this client's lock, and every later native call waited behind it
+        (Mesh Editor select on the Demenissian Council Robes after its deferred Morph
+        query gave up, 2026-11-23). Nothing is written yet, so a timeout or a cancel
+        here leaves the service and its owed replies as they were.
+        """
+
+        deadline = time.monotonic() + max(0.1, float(timeout_seconds))
+        while self._late_replies > 0 and self._process is not None:
+            self._read_stdout_line_locked(max(0.1, deadline - time.monotonic()),
+                                          stop_event=stop_event, keep_alive=True)
+            self._late_replies -= 1
+
     def _give_up_on_job_locked(self, session_id: str) -> None:
         """The reply will come later; the job's session is closed after it.
 
@@ -335,18 +381,29 @@ class NativeMeshCoreServiceClient:
         _clear_native_mesh_core_session_cache()
         self._jobs_completed = 0
         self._late_replies = 0
-        self._process = subprocess.Popen(
-            [str(self.binary), "--service"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **hidden_process_group_kwargs(detached=True),
-        )
+        read_fd = write_fd = None
+        if os.name == "nt":
+            read_fd, write_fd = _windows_stdout_pipe()
+        try:
+            self._process = subprocess.Popen(
+                [str(self.binary), "--service"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE if write_fd is None else write_fd,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **hidden_process_group_kwargs(detached=True),
+            )
+        except BaseException:
+            if read_fd is not None:
+                os.close(read_fd)
+            raise
+        finally:
+            if write_fd is not None:
+                os.close(write_fd)  # the service holds its own copy
         stderr = self._process.stderr
-        stdout = self._process.stdout
+        stdout = self._process.stdout if read_fd is None else open(read_fd, "rb", buffering=0)
         self._stderr_tail = BoundedTextTail()
         if stdout is None:
             self._kill_locked()
@@ -383,6 +440,7 @@ class NativeMeshCoreServiceClient:
     ) -> None:
         with self._lock:
             self._start_locked(stop_event=stop_event)
+            self._take_late_replies_locked(timeout_seconds, stop_event=stop_event)
             process = self._process
             if process is None or process.stdin is None:
                 raise RuntimeError("native mesh-core service stdin is unavailable")
@@ -417,6 +475,7 @@ class NativeMeshCoreServiceClient:
     ) -> dict[str, object]:
         with self._lock:
             self._start_locked(stop_event=stop_event)
+            self._take_late_replies_locked(timeout_seconds, stop_event=stop_event)
             process = self._process
             if process is None or process.stdin is None:
                 raise RuntimeError("native mesh-core service stdin is unavailable")

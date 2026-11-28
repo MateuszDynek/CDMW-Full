@@ -403,7 +403,8 @@ def prepare_replacement_output(snapshot) -> MeshReplacementOutput:
             raise ValueError("Jiggle editing is supported only for PAC meshes.")
         from cdmw.modding.pac_jiggle import apply_pac_jiggle_rules
         data = apply_pac_jiggle_rules(data, jiggle_rules, appearance=state.neutral_appearance)
-    if getattr(snapshot, "hair_state", None) is not None and not snapshot.hair_state.payload.get("converted"):
+    if getattr(snapshot, "hair_state", None) is not None:
+        # New and imported hair drop the donor cloth binding they were cloned with.
         from cdmw.services.mesh_hair_output import apply_hair_physics_paint
         data = apply_hair_physics_paint(data, snapshot)
     island_exclusions = {part.target_index: part.excluded_island_faces for part in state.parts
@@ -432,6 +433,10 @@ def prepare_replacement_output(snapshot) -> MeshReplacementOutput:
     if not final_report.ok:
         raise ValueError("Rebuilt replacement is invalid: " + "; ".join(i.message for i in final_report.blockers))
     files = list(state.companion_files)
+    # Colours first: the translucency, glow and glass bakes below read the edited tints.
+    if any(part.material_colours for part in state.parts):
+        from cdmw.services.mesh_material_colours import build_material_colour_files
+        files = list(build_material_colour_files(state, original, files))
     if any(part.translucency is not None for part in state.parts):
         from cdmw.services.mesh_translucency import build_translucency_files
         files = list(build_translucency_files(state, original, files))

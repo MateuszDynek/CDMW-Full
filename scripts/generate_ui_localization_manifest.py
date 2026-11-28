@@ -30,7 +30,6 @@ BUILTIN_TRANSLATION_CODES = (
     "ko",
     "pl",
     "pt-BR",
-    "ru",
     "tr",
     "zh-Hans",
     "zh-Hant",
@@ -109,6 +108,14 @@ MANUAL_SOURCE_KEYS = frozenset(
         "Conflicts: {count}",
         "Record a new key",
         "Restore the default keys of every command, in every tool?",
+        # Add to scene's reasons (cdmw/domain/archives/item_sets.py, the catalogue bridge and
+        # context_commands.py): the menu entry's tooltip and the command's reason, set at run time.
+        "Only .pac models can be added to a scene.",
+        "This model is already in the scene.",
+        "A scene holds at most {count} model files.",
+        "Wait for the scene to finish loading.",
+        "Load the game archives in Browse Archives first.",
+        "Remove from scene",
         # Item-set preparation forwards these through worker callbacks/signals.
         "Preparing reference meshes...",
         "The archive catalogue changed while preparing the item set.",
@@ -1959,6 +1966,13 @@ def build_manifest() -> dict[str, object]:
                 "path": "cdmw/domain/mesh/shader_controls.py", "line": 1,
                 "sink": "rust-presentation",
             })
+    from cdmw.domain.mesh.material_colours import MATERIAL_COLOUR_LABELS
+    # Material colours sends these row names to the editor, which translates them.
+    for label in MATERIAL_COLOUR_LABELS.values():
+        origins.setdefault(label, []).append({
+            "path": "cdmw/domain/mesh/material_colours.py", "line": 1,
+            "sink": "rust-presentation",
+        })
     from cdmw.domain.textures.editor_presets import texture_editor_dds_presets
 
     # These built-in labels arrive in Rust through the typed morph state.
@@ -2147,7 +2161,7 @@ def _native_ui_keys(manifest: dict[str, object]) -> list[str]:
         if entry["key"] == "Undo replacement operations before adding geometry layers." or any(
             origin["sink"] == "rust-presentation"
             or origin["path"].startswith((
-                "cdmw/services/mesh_rust_", "cdmw/services/mesh_shader_controls",
+                "cdmw/services/mesh_rust_", "cdmw/services/mesh_shader_controls", "cdmw/services/mesh_material_colours",
                 "cdmw/services/mesh_emission", "cdmw/services/mesh_service_morph",
                 "cdmw/services/mesh_morph_profiles", "cdmw/services/mesh_service_body_controls",
                 "cdmw/services/mesh_hair_color", "cdmw/services/mesh_skin_import_policy",

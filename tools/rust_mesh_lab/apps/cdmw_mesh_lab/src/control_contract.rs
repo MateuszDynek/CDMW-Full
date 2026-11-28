@@ -32,6 +32,9 @@ enum RuntimeRouteKind {
     HostAction,
     PointerGesture,
     ReadOnlyState,
+    /// A control kept visible but disabled on purpose. No row uses it since
+    /// Material colours became editable; the contract keeps the check for one.
+    #[allow(dead_code)]
     Unavailable,
     Unregistered,
 }
@@ -166,7 +169,25 @@ const CDMW_UI_SOURCE: &str = concat!(
     "\n",
     include_str!("cdmw_vertex_inspector.rs"),
     "\n",
-    include_str!("cdmw_hair.rs")
+    include_str!("cdmw_hair.rs"),
+    "
+",
+    include_str!("cdmw_material_colours.rs"),
+    "
+",
+    include_str!("cdmw_hair_host.rs"),
+    "
+",
+    include_str!("cdmw_islands_host.rs"),
+    "
+",
+    include_str!("cdmw_document_host.rs"),
+    "
+",
+    include_str!("cdmw_overlays_host.rs"),
+    "
+",
+    include_str!("cdmw_host_controls.rs")
 );
 const MAIN_SOURCE: &str = concat!(
     include_str!("main.rs"),
@@ -180,7 +201,10 @@ const MAIN_SOURCE: &str = concat!(
     "\n",
     include_str!("cdmw_hair_motion.rs"),
     "\n",
-    include_str!("cdmw_jiggle.rs")
+    include_str!("cdmw_jiggle.rs"),
+    "
+",
+    include_str!("cdmw_host_controls.rs")
 );
 
 const PRODUCT_ROW_FIELDS: [&str; 14] = [
@@ -561,7 +585,7 @@ fn runtime_route(key: &str) -> RuntimeRoute {
             Kind::PointerGesture,
             "ViewportPointerEvent+capture_viewport_pointer_event",
         ),
-        "material_colour.unavailable" => (Kind::Unavailable, "Material Colour"),
+        "material_colour.edit" => (Kind::ShadowCommand, "replacement_material_colours"),
         "import.open_package" => (Kind::HostAction, "UiAction::ChooseCdmwImportPackage"),
         "policy.exact_free_edit" => (Kind::ShadowCommand, "configure_output_policy"),
         _ => (Kind::Unregistered, ""),
@@ -728,7 +752,7 @@ camera.yaw_plus_15|camera_display|executable|session|false|
 camera.fit|camera_display|executable|session|false|
 camera.orbit|camera_display|executable|session|false|
 viewport.pointer_surface|camera_display|executable|session|false|
-material_colour.unavailable|material_colour|deliberately_disabled|not_reachable|true|Mesh Editor no longer exposes the obsolete Colour authoring section.
+material_colour.edit|material_colour|executable|session|false|
 import.open_package|import_output_export|executable|host_owned|true|
 policy.exact_free_edit|exact_free_edit|executable|session_policy|true|
 "#;
@@ -748,6 +772,7 @@ hair.motion|hair|"Motion"|sim.advance_test
 hair.settle|hair|"Use settled shape"|.settled_state
 hair.convert|hair|"Convert to ordinary mesh"|HairAction::Convert
 hair.registration|hair|"Apply name"|HairAction::Registration
+hair.host_control|hair|fn hair_host_control|HostEvent::EditorControl
 tool.rotate|transform|CdmwRailPage::Rotate|ViewportTool::Rotate
 tool.scale|transform|CdmwRailPage::Scale|ViewportTool::Scale
 transform.numeric_rotate|transform|UiAction::RotateStep|UiAction::RotateStep
@@ -843,6 +868,10 @@ islands.visibility|parts|"View"|UiAction::SetIslandVisibility
 islands.isolate|parts|"Isolate"|UiAction::IsolateIsland
 islands.show_all|parts|"Show all islands"|UiAction::ShowAllIslands
 islands.inclusion|parts|"replacement_islands"|UiAction::CdmwCommand
+islands.host_control|parts|fn islands_host_control|HostEvent::EditorControl
+history.host_control|session|fn document_host_control|HostEvent::EditorControl
+display.host_overlays|camera_display|fn overlays_host_control|HostEvent::EditorControl
+display.host_capture|camera_display|fn capture_host_control|HostEvent::EditorControl
 replacement.fit|transform|"replacement_fit"|UiAction::CdmwCommand
 replacement.reset|transform|"replacement_reset"|UiAction::CdmwCommand
 replacement.preview|camera_display|"replacement_compare"|UiAction::CdmwCommand
@@ -922,7 +951,7 @@ mod tests {
             .filter(|row| runtime_route(row.key).kind == RuntimeRouteKind::Unavailable)
             .map(|row| row.key)
             .collect::<BTreeSet<_>>();
-        assert_eq!(unavailable, BTreeSet::from(["material_colour.unavailable"]));
+        assert!(unavailable.is_empty(), "{unavailable:?}");
 
         for row in rows {
             let route = runtime_route(row.key);
@@ -955,6 +984,11 @@ mod tests {
         assert!(keys.contains("morph.reset_correction"));
         assert!(keys.contains("refit.save_setup"));
         assert!(keys.contains("refit.apply_setup"));
+        assert!(keys.contains("hair.host_control"));
+        assert!(keys.contains("islands.host_control"));
+        assert!(keys.contains("history.host_control"));
+        assert!(keys.contains("display.host_overlays"));
+        assert!(keys.contains("display.host_capture"));
         assert!(rows.iter().all(|row| {
             row.get("source_binding_verified").and_then(Value::as_bool) == Some(true)
         }));

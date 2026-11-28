@@ -28,7 +28,7 @@ def prepare_replacement_event(tab, session, event):
     global source_path_override
     args = dict(event.get("arguments") or {})
     state = session.shadow_service._session(session.shadow_session_id).replacement_state
-    if event.get("command") in {"replacement_islands", "replacement_physics_profile", "replacement_translucency", "replacement_emission", "replacement_shader_controls", "replacement_guides", "replacement_cloth", "replacement_weapon_collisions", "replacement_collision_volumes", "replacement_jiggle"} and state is not None:
+    if event.get("command") in {"replacement_islands", "replacement_physics_profile", "replacement_translucency", "replacement_emission", "replacement_shader_controls", "replacement_material_colours", "replacement_guides", "replacement_cloth", "replacement_weapon_collisions", "replacement_collision_volumes", "replacement_jiggle"} and state is not None:
         # Drafts retain the original target and exact profile dependencies. They
         # remain editable with no mounted archive or live Archive Browser.
         if tab.standalone_rust_authoring_session is not session or tab.standalone_rust_closing:
@@ -40,6 +40,9 @@ def prepare_replacement_event(tab, session, event):
     owner = tab.window()
     if isinstance(owner, DetachedToolWindow):
         owner = owner.owner
+    if event.get("command") in {"replacement_material_colours", "replacement_emission"}:
+        # A set's other files are found through the loaded archives' index.
+        args["_archive_index_source"] = _resident_archive_source(owner)
     if state is None:
         args["_archive_entry"] = target
         # The set this session was opened with. Browse Archives keeps only its last
@@ -50,6 +53,9 @@ def prepare_replacement_event(tab, session, event):
     if event.get("command") in {"replacement_choose", "hair_import_custom"}:
         title = "Import Custom Hair Mesh" if event.get("command") == "hair_import_custom" else "Import Replacement"
         path, source_path_override = source_path_override, None
+        if path is None and event.get("command") == "hair_import_custom" and args.get("source_path"):
+            # The file an AI connection gave with the command, in place of the chooser.
+            path = _given_hair_mesh(args.pop("source_path"))
         if path is None:
             path, _ = QFileDialog.getOpenFileName(_dialog_parent(tab), title, "",
                                                   "Mesh models (*.obj *.dae *.gltf *.glb *.fbx)")
@@ -65,6 +71,34 @@ def prepare_replacement_event(tab, session, event):
     if tab._current_target_entry().identity != target.identity:
         raise ValueError("The archive target changed during replacement selection.")
     return {**event, "arguments": args}
+
+
+#: The files Import custom hair mesh takes without asking further (FBX asks for Blender).
+_GIVEN_HAIR_MESH_SUFFIXES = (".obj", ".dae", ".gltf", ".glb")
+
+
+def _given_hair_mesh(value):
+    from pathlib import Path
+    path = Path(str(value))
+    if path.suffix.lower() == ".fbx":
+        raise ValueError("An FBX asks for Blender with a second chooser; give an OBJ, DAE, glTF or GLB file.")
+    if path.suffix.lower() not in _GIVEN_HAIR_MESH_SUFFIXES or not path.is_absolute() or not path.is_file():
+        raise ValueError("Give the full path of an existing OBJ, DAE, glTF or GLB file.")
+    return str(path)
+
+
+def _resident_archive_source(owner):
+    """The loaded archives' index, captured on the UI thread for a worker to open; None if not loaded."""
+    from pathlib import Path
+    from cdmw.core.archive_resident_index import ResidentArchiveSource
+
+    archive = getattr(owner, "archive", None)
+    catalogue = getattr(archive, "archive_catalogue_service", None)
+    root_edit = getattr(archive, "archive_package_root_edit", None)
+    root = str(root_edit.text() or "").strip() if root_edit is not None else ""
+    if catalogue is None or not root:
+        return None
+    return ResidentArchiveSource.capture(catalogue, Path(root))
 
 
 def _blender_for(tab, fbx_path):

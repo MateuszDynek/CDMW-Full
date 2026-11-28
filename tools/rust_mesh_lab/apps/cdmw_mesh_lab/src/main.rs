@@ -16,6 +16,8 @@ mod cdmw_collision_volumes;
 mod cdmw_hair;
 mod cdmw_handoff;
 mod cdmw_history;
+mod cdmw_host_controls;
+mod cdmw_sculpt_control;
 mod cdmw_jiggle;
 mod cdmw_live_textures;
 mod cdmw_preview;
@@ -25,6 +27,7 @@ mod cdmw_session;
 use cdmw_ui::layout as cdmw_layout;
 mod cdmw_emission;
 mod cdmw_islands;
+mod cdmw_material_colours;
 mod cdmw_shader_controls;
 mod cdmw_ui;
 mod cdmw_vertex_inspector;
@@ -139,6 +142,27 @@ fn apply_pending_cdmw_texture_updates(
     }
 }
 
+/// `--validate-cdmw-session <manifest.json>`: run the startup check the editor runs on a
+/// session CDMW wrote (the same `LoadedCdmwSessionPackage::load` a pending or direct open
+/// uses), print `{"ok": true}` or `{"ok": false, "error": ...}` on one line and exit. CDMW's
+/// tests reopen every kind of saved work through it, so a file CDMW writes that the editor
+/// would refuse fails a test instead of closing the editor (2026-11-24).
+fn try_validate_cdmw_session() -> bool {
+    let mut arguments = env::args().skip(1);
+    if arguments.next().as_deref() != Some("--validate-cdmw-session") {
+        return false;
+    }
+    let outcome = match arguments.next() {
+        None => serde_json::json!({"ok": false, "error": "--validate-cdmw-session requires a manifest path"}),
+        Some(path) => match cdmw_session::LoadedCdmwSessionPackage::load(Path::new(&path)) {
+            Ok(_) => serde_json::json!({"ok": true}),
+            Err(error) => serde_json::json!({"ok": false, "error": error.to_string()}),
+        },
+    };
+    println!("{outcome}");
+    true
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -146,7 +170,7 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .try_init()
         .ok();
-    if texture_view::try_run()? || new_item_ui::try_run()? {
+    if texture_view::try_run()? || new_item_ui::try_run()? || try_validate_cdmw_session() {
         return Ok(());
     }
     let options = parse_startup_options()?;
@@ -3624,18 +3648,27 @@ impl LabApplication {
             self.camera.keep_orbit_of(&camera);
         }
         self.apply_kept_view_parts();
+        if let Some(Err(error)) = self
+            .cdmw_bridge
+            .as_ref()
+            .map(|bridge| bridge.announce_hello(child_hwnd, parent_hwnd))
+        {
+            self.fail_pending_open(event_loop, format!("CDMW handshake failed: {error}"), None);
+            return;
+        }
+        let mut renderer_ok = true;
         if let Some(mut renderer) = self.renderer.take() {
             match self.configure_renderer(&mut renderer) {
                 Ok(()) => self.renderer = Some(renderer),
-                Err(error) => self.renderer_failed(error),
+                Err(error) => {
+                    renderer_ok = false;
+                    self.renderer_failed(error);
+                }
             }
         }
-        let announced = self.cdmw_bridge.as_ref().map(|bridge| {
-            bridge
-                .announce_hello(child_hwnd, parent_hwnd)
-                .and_then(|()| bridge.announce_ready())
-        });
-        if let Some(Err(error)) = announced {
+        if renderer_ok
+            && let Some(Err(error)) = self.cdmw_bridge.as_ref().map(CdmwBridge::announce_ready)
+        {
             self.fail_pending_open(event_loop, format!("CDMW handshake failed: {error}"), None);
             return;
         }
@@ -4389,6 +4422,22 @@ impl LabApplication {
                 }
                 if let Some(bridge) = &self.cdmw_bridge {
                     let _ = bridge.publish_view_state(self.view_state_report());
+                }
+            }
+            HostEvent::EditorControl {
+                control,
+                token,
+                arguments,
+            } => {
+                let outcome = self.apply_editor_control(control, &arguments);
+                if let Some(bridge) = &self.cdmw_bridge {
+                    let _ = bridge.publish_editor_control(
+                        token,
+                        control,
+                        outcome.ok,
+                        &outcome.message,
+                        outcome.state,
+                    );
                 }
             }
             HostEvent::HighlightPart(part) => {
@@ -9453,6 +9502,9 @@ impl ApplicationHandler for LabApplication {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_pending_session(event_loop);
         let changed = self.poll_loader() | self.poll_cdmw() | self.send_waiting_cdmw_finish();
+        if self.cdmw_pending.is_some() {
+            self.poll_pending_session(event_loop);
+        }
         if self.gpu_recovery.take_due(Instant::now())
             && let Some(window) = self.window.clone()
         {

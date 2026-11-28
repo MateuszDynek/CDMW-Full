@@ -2,6 +2,10 @@
   "schema": 1,
   "about": "Every registry command and every capability of every panel, with the AI tool that covers it or an accepted gap. Gaps: not_built (names the milestone that builds it), needs_pointer (names the tool that takes points instead), writes_into_game (no tool ever covers it), user_only (only the user may do it). A row may add 'also': the generic tools that reach it meanwhile. tests/test_mcp_coverage.py keeps this file current. 'surfaces' has one row per menu entry, dialog class, Mesh Editor host command, Mesh Editor helper control and rail page found in the source, each with its tool, its registry command or a gap; generic_only is a gap the generic tools already reach and names the plan item that will type it.",
   "commands": {
+    "browse.add_to_scene": {
+      "tool": "app.run_command",
+      "class": "read"
+    },
     "browse.appearance_composite": {
       "tool": "app.run_command",
       "class": "read"
@@ -798,7 +802,7 @@
     {
       "id": "mesh.geometry",
       "area": "Mesh Editor",
-      "what": "A part's vertices, triangles, UVs, normals and selection",
+      "what": "A part's vertices, triangles, UVs (and extra UV sets), normals, tangents, vertex colours, bone indices and weights, morph target offsets and selection, on the shown LOD or a PAMLOD's stored level",
       "class": "read",
       "tool": "mesh.geometry"
     },
@@ -924,7 +928,7 @@
     {
       "id": "hair.build",
       "area": "Hair Tools",
-      "what": "Build Mod for a hairstyle",
+      "what": "Build Mod for a hairstyle: package mode, Hairstyle ID, custom barber icon and Send to DMM",
       "class": "output",
       "tool": "mesh.build_mod"
     },
@@ -969,6 +973,13 @@
       "what": "Paint strokes, by points",
       "class": "edit",
       "tool": "textures.stroke"
+    },
+    {
+      "id": "textures.close_panel",
+      "area": "Texture Editor",
+      "what": "Close Editor: hide the Mesh Editor's docked Texture Editor panel, keeping its texture and edits",
+      "class": "read",
+      "tool": "textures.close_panel"
     },
     {
       "id": "textures.undo",
@@ -1057,13 +1068,13 @@
     {
       "id": "mesh.stroke",
       "area": "Mesh Editor",
-      "what": "Sculpt strokes (Grab, Smooth, Inflate, Pinch, Bend)",
+      "what": "Bend strokes",
       "class": "edit",
       "gap": "accepted",
       "also": [
         "mesh.transform"
       ],
-      "reason": "Accepted 2026-11-20: brush strokes need a hand on the pointer; an AI app uses the transform, selection and numeric tools instead."
+      "reason": "Accepted 2026-11-24: Bend needs a hand on the pointer; Grab, Smooth, Inflate and Pinch are mesh.sculpt."
     },
     {
       "id": "mesh.findings",
@@ -1164,6 +1175,13 @@
       "tool": "mesh.view"
     },
     {
+      "id": "mesh.vertex_inspect",
+      "area": "Mesh Editor",
+      "what": "Vertex Parameters: read the selected vertices' positions, UVs, normals, tangents, weights, cloth and lineage, and which channels can be edited",
+      "class": "read",
+      "tool": "mesh.vertex_inspect"
+    },
+    {
       "id": "mesh.vertex_edit",
       "area": "Mesh Editor",
       "what": "Vertex Parameters: edit the selected vertices' values",
@@ -1192,6 +1210,99 @@
       "tool": "mesh.export_pac"
     },
     {
+      "id": "mesh.islands_view",
+      "area": "Mesh Editor",
+      "what": "Mesh islands in the view: select one or several, show or hide, isolate, show all, island colours",
+      "class": "edit",
+      "tool": "mesh.islands"
+    },
+    {
+      "id": "mesh.landmarks",
+      "area": "Mesh Editor",
+      "what": "Where the model faces and where its skeleton's bones and their weighted vertices are, in model space",
+      "class": "read",
+      "tool": "mesh.landmarks"
+    },
+    {
+      "id": "mesh.select_region",
+      "area": "Mesh Editor",
+      "what": "Select vertices in a sphere, a box or by bone weight",
+      "class": "edit",
+      "tool": "mesh.select_region"
+    },
+    {
+      "id": "mesh.sculpt",
+      "area": "Mesh Editor",
+      "what": "Sculpt brush strokes (Grab, Smooth, Inflate, Pinch) along points, with falloff and symmetry",
+      "class": "edit",
+      "tool": "mesh.sculpt"
+    },
+    {
+      "id": "mesh.overlays",
+      "area": "Mesh Editor",
+      "what": "View aids: deformation heatmap, weight colours, frame bone or influence, select influenced vertices, selection highlight, material inspection light and veil screen",
+      "class": "edit",
+      "tool": "mesh.overlays"
+    },
+    {
+      "id": "mesh.open_file",
+      "area": "Mesh Editor",
+      "what": "Open a mesh file from disk (.pac, .pam, .pamlod, .obj, .glb, .fbx)",
+      "class": "edit",
+      "tool": "mesh.open_file"
+    },
+    {
+      "id": "mesh.open_piece",
+      "area": "Mesh Editor",
+      "what": "Open one piece of a worn set on its own, without the set as references",
+      "class": "edit",
+      "tool": "mesh.open_piece"
+    },
+    {
+      "id": "mesh.close_document",
+      "area": "Mesh Editor",
+      "what": "Close a document tab, shown, inactive or parked",
+      "class": "destructive",
+      "tool": "mesh.close_document"
+    },
+    {
+      "id": "mesh.switch_piece",
+      "area": "Mesh Editor",
+      "what": "Switch editable piece of a set opened with its reference pieces",
+      "class": "edit",
+      "tool": "mesh.switch_piece"
+    },
+    {
+      "id": "mesh.history_jump",
+      "area": "Mesh Editor",
+      "what": "Jump the History list to an entry (Undo from here, Restore through here)",
+      "class": "edit",
+      "tool": "mesh.history_jump"
+    },
+    {
+      "id": "mesh.reference_pieces",
+      "area": "Mesh Editor",
+      "what": "Show or hide a set's reference pieces in the view",
+      "class": "edit",
+      "tool": "mesh.reference_pieces"
+    },
+    {
+      "id": "mesh.lod_switch",
+      "area": "Mesh Editor",
+      "what": "Switch the LOD being edited",
+      "class": "edit",
+      "gap": "accepted",
+      "reason": "Accepted 2026-11-24: a CDMW session edits the LOD CDMW opened it with (the session's source LOD); the editor offers no LOD switch for it. The LOD menu belongs to the standalone mesh lab."
+    },
+    {
+      "id": "mesh.edit_in_browse",
+      "area": "Browse Archives",
+      "what": "Edit in place in Browse Archives' view, and Promote to tab",
+      "class": "edit",
+      "gap": "accepted",
+      "reason": "Accepted 2026-11-24: editing in Browse's view is switched off (owner's decision of 2026-11-15, EDIT_IN_BROWSE_ENABLED); Open in Mesh Editor opens the Mesh Editor tab, which mesh_open does."
+    },
+    {
       "id": "hair.tools",
       "area": "Hair Tools",
       "what": "Guides and brushes by numbers (draw, comb, cut, curl, clump ... are pointer brushes)",
@@ -1210,6 +1321,27 @@
       "tool": "mesh.hair"
     },
     {
+      "id": "hair.setup",
+      "area": "Hair Tools",
+      "what": "Start Hair Tools: character, Create or Edit, donor hairstyle, donor material, scalp cap",
+      "class": "edit",
+      "tool": "mesh.hair_setup"
+    },
+    {
+      "id": "hair.panel",
+      "area": "Hair Tools",
+      "what": "The panel's edits: prepare sections, starter shapes, lock width and density, strand card, rigid sections, rebind, convert, name, change references, import a custom mesh",
+      "class": "edit",
+      "tool": "mesh.hair"
+    },
+    {
+      "id": "hair.motion",
+      "area": "Hair Tools",
+      "what": "Motion preview (play, movement test, damping, softness, gravity, wind, settle) and display (bust, guides, collision shapes)",
+      "class": "edit",
+      "tool": "mesh.hair"
+    },
+    {
       "id": "materials.get",
       "area": "Material panel",
       "what": "Every factor of a material",
@@ -1219,7 +1351,7 @@
     {
       "id": "materials.set",
       "area": "Material panel",
-      "what": "Set a material factor or surface option (Shader experiments, emission, translucency)",
+      "what": "Set a material factor or surface option (Shader experiments, material colours, emission, translucency)",
       "class": "edit",
       "tool": "mesh.part_options"
     },
@@ -1234,10 +1366,9 @@
     {
       "id": "materials.recolour",
       "area": "Material panel",
-      "what": "Recolour",
+      "what": "Recolour: the tint and dye colours the material declares (Material colours)",
       "class": "edit",
-      "gap": "accepted",
-      "reason": "Accepted 2026-11-20: the app has no control for this yet, so there is nothing for a tool to press. A tool follows if the feature is built."
+      "tool": "mesh.part_options"
     },
     {
       "id": "view.texture_image",
@@ -1318,6 +1449,20 @@
       "what": "Selections",
       "class": "edit",
       "tool": "textures.select"
+    },
+    {
+      "id": "textures.select_from_mesh",
+      "area": "Texture Editor",
+      "what": "Select From Mesh Selection: the selected faces or parts as a texture selection",
+      "class": "edit",
+      "tool": "textures.select_from_mesh"
+    },
+    {
+      "id": "textures.mesh_at",
+      "area": "Texture Editor",
+      "what": "Which faces a texture pixel or the texture selection covers",
+      "class": "read",
+      "tool": "textures.mesh_at"
     },
     {
       "id": "textures.stencil",
@@ -2507,6 +2652,10 @@
       "command": "browse.open_in_mesh_editor"
     },
     {
+      "key": "menu:cdmw/ui/archive_browser/actions.py|Add to scene",
+      "command": "browse.add_to_scene"
+    },
+    {
       "key": "menu:cdmw/ui/archive_browser/actions.py|Open set in Mesh Editor",
       "command": "browse.open_set_in_mesh_editor"
     },
@@ -3102,15 +3251,11 @@
     },
     {
       "key": "dialog:cdmw/ui/mesh_editor/hair_reference_picker.py|HairReferencePickerDialog",
-      "gap": "generic_only",
-      "item": 9,
-      "milestone": "P13 MCP gap plan item 9: allow-list the host command in the Mesh Editor helper"
+      "tool": "mesh.hair"
     },
     {
       "key": "dialog:cdmw/ui/mesh_editor/hair_setup_dialog.py|HairSetupDialog",
-      "gap": "generic_only",
-      "item": 9,
-      "milestone": "P13 MCP gap plan item 9: allow-list the host command in the Mesh Editor helper"
+      "tool": "mesh.hair_setup"
     },
     {
       "key": "dialog:cdmw/ui/mesh_editor/mod_export_dialog.py|MeshModExportDialog",
@@ -3294,8 +3439,7 @@
     },
     {
       "key": "host_command:hair_import_custom",
-      "gap": "not_built",
-      "milestone": "P13 follow-up after alpha.7: allow-list hair_import_custom in the Mesh Editor helper and give mesh.hair an import_custom {path} action"
+      "tool": "mesh.hair"
     },
     {
       "key": "host_command:hair_texture",
@@ -3598,6 +3742,10 @@
       "tool": "mesh.part_options"
     },
     {
+      "key": "host_command:replacement_material_colours",
+      "tool": "mesh.part_options"
+    },
+    {
       "key": "host_command:replacement_physics_profile",
       "tool": "mesh.part_options"
     },
@@ -3806,9 +3954,8 @@
       "tool": "mesh.layers"
     },
     {
-      "key": "helper_control:material_colour.unavailable",
-      "gap": "accepted",
-      "reason": "Accepted 2026-11-20: Material Colour is deliberately unavailable in the Mesh Editor's helper."
+      "key": "helper_control:material_colour.edit",
+      "tool": "mesh.part_options"
     },
     {
       "key": "helper_control:morph.bake",
@@ -4045,13 +4192,11 @@
     },
     {
       "key": "helper_control:tool.grab",
-      "gap": "accepted",
-      "reason": "Accepted 2026-11-20: brush strokes need a hand on the pointer; an AI app uses the transform, selection and numeric tools instead."
+      "tool": "mesh.sculpt"
     },
     {
       "key": "helper_control:tool.inflate",
-      "gap": "accepted",
-      "reason": "Accepted 2026-11-20: brush strokes need a hand on the pointer; an AI app uses the transform, selection and numeric tools instead."
+      "tool": "mesh.sculpt"
     },
     {
       "key": "helper_control:tool.move",
@@ -4059,8 +4204,7 @@
     },
     {
       "key": "helper_control:tool.pinch",
-      "gap": "accepted",
-      "reason": "Accepted 2026-11-20: brush strokes need a hand on the pointer; an AI app uses the transform, selection and numeric tools instead."
+      "tool": "mesh.sculpt"
     },
     {
       "key": "helper_control:tool.select",
@@ -4068,8 +4212,7 @@
     },
     {
       "key": "helper_control:tool.smooth",
-      "gap": "accepted",
-      "reason": "Accepted 2026-11-20: brush strokes need a hand on the pointer; an AI app uses the transform, selection and numeric tools instead."
+      "tool": "mesh.sculpt"
     },
     {
       "key": "helper_control:topology.bridge",

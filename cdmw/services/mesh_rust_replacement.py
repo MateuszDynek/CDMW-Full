@@ -24,7 +24,9 @@ def replacement_ui_state(authoring):
     from cdmw.services.mesh_asset_context import is_item_set, PART_ATTRIBUTE, ASSET_ATTRIBUTE, item_set_bindings
     editing_set = is_item_set(session.archive_refit_context)
     if editing_set:
-        reason = "Open one piece separately before importing a replacement"
+        # Import Replacement and the per-part panels that need one file. Material colours,
+        # Glow and Include work on a set and do not take this reason.
+        reason = "Open one piece on its own for this. A set opened together offers Material colours, Glow and Include."
         blocked_by = "item_set"
     elif session.archive_refit_context is not None:
         reason = "Finish Morph & Refit, then choose Start next edit pass before changing part inclusion or importing replacements."
@@ -53,7 +55,9 @@ def replacement_ui_state(authoring):
         binding = bindings.get(key)
         parts.append({"index": index, "id": key, "name": part.name or f"Part {index}",
                       "included": key not in session.archive_refit_context.excluded_part_ids if editing_set else binding.included if binding else True,
-                      **({"asset_id": getattr(part, ASSET_ATTRIBUTE)} if editing_set else {})})
+                      **({"asset_id": getattr(part, ASSET_ATTRIBUTE),
+                          "set_material": str(part.name or part.material or "").strip().casefold()}
+                         if editing_set else {})})
     pending = authoring.pending_replacement
     payload = {"available": not reason, "reason": reason, "active": state is not None,
                "blocked_by": blocked_by,
@@ -147,11 +151,15 @@ def _build_imported_material_status(pending):
     status = {"error": pending.material_error, "textures": len(files)}
     if not pending.material_error:
         from cdmw.services.mesh_replacement_materials import (
-            helper_material_targets, imported_surface_start, untextured_material_targets)
+            helper_material_targets, imported_surface_shared_maps, imported_surface_start,
+            untextured_material_targets)
         status["surface"] = {**imported_surface_start(pending), "reason": imported_surface_support(pending),
                              # Target parts whose shader keeps its own surface (an eye);
                              # the mapping step names the ones a source is mapped to.
-                             "unsupported": imported_surface_unsupported(pending)}
+                             "unsupported": imported_surface_unsupported(pending),
+                             # Imported materials whose roughness and metallic name one
+                             # texture (often a mask from an OBJ export); the step warns.
+                             "shared_maps": imported_surface_shared_maps(pending)}
         # The mapping step warns before Apply when a part goes to one of these.
         status["helper_targets"] = sorted(helper_material_targets(pending))
         # Parts whose game material has no texture slot at all (a ghost accessory, a mold).
@@ -232,6 +240,16 @@ def _surface_argument(args):
     return tuple(values)
 
 
+def fbx_work_dir(session_root) -> Path:
+    """Where an FBX is converted for Import Replacement: beside the session folder, not in
+    it. The session folder holds only what CDMW and the editor check; an ``fbx-import``
+    folder in it failed CDMW's next state write and closed the editor (2026-11-24). The
+    stale-session sweep removes it with the session (its name starts ``session-``)."""
+
+    root = Path(session_root)
+    return root.parent / f"{root.name}-fbx-import"
+
+
 def run_replacement_command(authoring, command, args, stop_event):
     service, session_id = authoring.shadow_service, authoring.shadow_session_id
     from cdmw.services.mesh_asset_context import is_item_set
@@ -239,8 +257,17 @@ def run_replacement_command(authoring, command, args, stop_event):
         from cdmw.services.mesh_item_set_editing import set_item_set_inclusion
         set_item_set_inclusion(service, session_id, args.get("part_ids", ()), args.get("included"))
         return {"status": "included"}
+    if command in {"replacement_material_colours", "replacement_emission"} and is_item_set(
+            service._session(session_id).archive_refit_context):
+        # A set's pieces keep their own files: these edits do not need Import Replacement.
+        from cdmw.services.mesh_material_colours import set_item_set_emission, set_item_set_material_colours
+        handler = set_item_set_material_colours if command == "replacement_material_colours" else set_item_set_emission
+        result = handler(authoring, args)
+        authoring.replacement_comparison = "edit"
+        return result
     if command == "replacement_cancel":
         authoring.pending_replacement = None
+        authoring.pending_hair_import_token = ""
         authoring.replacement_weight_notes = ()
         return {"status": "cancelled"}
     if command == "replacement_compare":
@@ -265,7 +292,7 @@ def run_replacement_command(authoring, command, args, stop_event):
     snapshot = service.capture_export_snapshot(session_id, stop_event=stop_event)
     entry = args.get("_archive_entry")
     dependencies = ()
-    if snapshot.replacement_state is None and command in {"replacement_choose", "replacement_include", "replacement_islands", "replacement_cloth", "replacement_guides", "replacement_weapon_collisions", "replacement_collision_volumes", "replacement_jiggle", "replacement_physics_profile", "replacement_translucency", "replacement_emission", "replacement_shader_controls"}:
+    if snapshot.replacement_state is None and command in {"replacement_choose", "replacement_include", "replacement_islands", "replacement_cloth", "replacement_guides", "replacement_weapon_collisions", "replacement_collision_volumes", "replacement_jiggle", "replacement_physics_profile", "replacement_translucency", "replacement_emission", "replacement_shader_controls", "replacement_material_colours"}:
         from cdmw.services.mesh_replacement_materials import capture_replacement_dependencies
         dependencies = capture_replacement_dependencies(entry, args.get("_archive_dependencies"), stop_event)
         if authoring.neutral_appearance is not None:
@@ -278,7 +305,7 @@ def run_replacement_command(authoring, command, args, stop_event):
             raise ValueError("Select at least one target part before importing a replacement.")
         pending = prepare_import(snapshot, args.get("source_path", ""), target_part_ids=selected,
                                  entry=entry, dependencies=dependencies, stop_event=stop_event,
-                                 blender=args.get("_blender"), work_dir=authoring.root / "fbx-import")
+                                 blender=args.get("_blender"), work_dir=fbx_work_dir(authoring.root))
         authoring._raise_if_cancelled(stop_event)
         authoring.pending_replacement = pending
         authoring.replacement_weight_notes = ()
@@ -308,8 +335,16 @@ def run_replacement_command(authoring, command, args, stop_event):
         authoring._preflight_mesh_document_capacity(mesh)
         from cdmw.services.mesh_rust_replacement_materials import stage_replacement_materials
         stage_replacement_materials(authoring, mesh, state, stop_event)
-        result = commit_replacement(service, snapshot, mesh, state, label="Import replacement", stop_event=stop_event)
+        hair_state, label = None, "Import replacement"
+        if (authoring.pending_hair_import_token == pending.token and snapshot.hair_state is not None
+                and not snapshot.hair_state.payload.get("converted")):
+            # Import custom hair mesh converts only once the mapping is applied.
+            from cdmw.services.mesh_rust_hair import converted_hair_state
+            hair_state, label = converted_hair_state(snapshot.hair_state.payload), "Import custom hair mesh"
+        result = commit_replacement(service, snapshot, mesh, state, label=label, stop_event=stop_event,
+                                    hair_state=hair_state)
         authoring.pending_replacement = None
+        authoring.pending_hair_import_token = ""
         authoring.replacement_weight_notes = tuple(dict.fromkeys(skin_notes))
     elif command == "replacement_include":
         result = set_part_inclusion(service, snapshot, args.get("part_ids", ()), bool(args.get("included", True)),
@@ -337,6 +372,9 @@ def run_replacement_command(authoring, command, args, stop_event):
     elif command == "replacement_shader_controls":
         from cdmw.services.mesh_shader_controls import set_shader_controls
         result = set_shader_controls(authoring, snapshot, args, entry=entry, dependencies=dependencies, stop_event=stop_event)
+    elif command == "replacement_material_colours":
+        from cdmw.services.mesh_material_colours import set_material_colours
+        result = set_material_colours(authoring, snapshot, args, entry=entry, dependencies=dependencies, stop_event=stop_event)
     elif command == "replacement_emission":
         from cdmw.services.mesh_emission import set_emission
         result = set_emission(authoring, snapshot, args, entry=entry, dependencies=dependencies, stop_event=stop_event)

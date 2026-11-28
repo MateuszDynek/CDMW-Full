@@ -80,6 +80,7 @@ from cdmw.services.material_authority_resource_service import (
 )
 from cdmw.services.mesh_dotnet_material_bindings import (
     _DOTNET_PREVIEW_MATERIAL_ATTRS,
+    _native_archive_texture_path,
     copy_dotnet_preview_material_bindings,
     count_dotnet_own_material_bindings,
 )
@@ -137,6 +138,12 @@ _LIVE_TEXTURE_EDITS_DIR = "texture_edits"
 _LIVE_TEXTURE_EDIT_RE = re.compile(r"[0-9a-f]{16}-r[0-9]{1,9}\.(?:dds|partial)\Z")
 _LIVE_TEXTURE_EDITS_MAX_ENTRIES = 512
 _LIVE_TEXTURE_EDIT_MAX_FILE_BYTES = 8192 * 8192 * 4 + 4096
+#: Pictures of the 3D view the editor draws for an AI app (``editor_control`` "capture",
+#: cdmw_host_controls.rs), read and removed by view_tools._helper_picture.
+_VIEW_CAPTURES_DIR = "captures"
+_VIEW_CAPTURE_RE = re.compile(r"view-[0-9]{1,19}\.png\Z")
+_VIEW_CAPTURES_MAX_ENTRIES = 64
+_VIEW_CAPTURE_MAX_FILE_BYTES = 2048 * 2048 * 4 + 4096
 _LOGGER = logging.getLogger(__name__)
 _REFERENCE_FILE_RE = re.compile(r"(?:reference-(?:0[1-9]|[12][0-9]|3[0-2])|companion-(?:0[1-9]|[12][0-9]|3[0-3]))\.bin\Z")
 _PREVIEW_GEOMETRY_FILE_RE = re.compile(
@@ -191,6 +198,12 @@ _RUST_MATERIAL_LUMINANCE_GUARD_MAX_SURFACE_SAMPLES = (
 )
 _LAYER_GENERATION_RE = re.compile(r"generation-[0-9]+-[0-9a-f]{8}\Z")
 _PROFILE_MAX_DEPTH = 4
+#: The slider profile library the session copies, bounded as the editor bounds that folder
+#: (MAX_PROFILE_FILE_BYTES, MAX_PROFILE_TOTAL_BYTES and MAX_PROFILE_ENTRIES in
+#: cdmw_session.rs; tests/test_session_contract_limits.py compares them).
+PROFILE_MAX_FILE_BYTES = 256 * 1024 * 1024
+PROFILE_MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+PROFILE_MAX_ENTRIES = 4096
 _MORPH_STATE_MAX_BYTES = 16 * 1024 * 1024
 _GENERATED_MAX_ENTRIES = 65_536
 _GENERATED_MAX_DEPTH = 8
@@ -1679,6 +1692,10 @@ def _validate_owned_profile_tree(root: Path) -> tuple[int, int]:
                 )
             length = item.stat().st_size
             total_bytes += length
+            if length > PROFILE_MAX_FILE_BYTES or total_bytes > PROFILE_MAX_TOTAL_BYTES:
+                raise RustMeshProtocolError("Mesh morph profiles exceed the size the Mesh Editor accepts")
+    if entry_count > PROFILE_MAX_ENTRIES:
+        raise RustMeshProtocolError("Mesh morph profiles contain too many entries")
     return entry_count, total_bytes
 
 
@@ -1827,10 +1844,20 @@ def _with_pinned_session_root(method):
     return wrapped
 
 
+def _foreground_shadow_request(session):
+    """The shadow session's autosave waits for this request (MeshService.foreground_request)."""
+
+    service = getattr(session, "shadow_service", None)
+    begin = getattr(service, "foreground_request", None)
+    if not callable(begin):
+        return nullcontext()
+    return begin(str(getattr(session, "shadow_session_id", "") or ""))
+
+
 def _with_protocol_lock(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        with self._protocol_lock:
+        with self._protocol_lock, _foreground_shadow_request(self):
             try:
                 return method(self, *args, **kwargs)
             except BaseException:
@@ -1926,6 +1953,23 @@ def _validate_owned_texture_edits_tree(root: Path, session_root: Path) -> int:
     return entry_count
 
 
+def _validate_owned_view_captures(root: Path, session_root: Path) -> int:
+    """The editor's view pictures: plain ``view-N.png`` files, and nothing else. Without this,
+    the first command after a capture was refused and the editor closed (2026-11-24)."""
+
+    entry_count = 0
+    for item in root.iterdir():
+        entry_count += 1
+        if entry_count > _VIEW_CAPTURES_MAX_ENTRIES:
+            raise RustMeshProtocolError("View captures contain too many entries")
+        _require_owned_path(item, session_root)
+        if item.is_symlink() or not item.is_file() or _VIEW_CAPTURE_RE.fullmatch(item.name) is None:
+            raise RustMeshProtocolError(f"Unexpected view capture entry: {item.name}")
+        if item.stat().st_size > _VIEW_CAPTURE_MAX_FILE_BYTES:
+            raise RustMeshProtocolError(f"View capture is too large: {item.name}")
+    return entry_count
+
+
 def _validate_owned_session_tree(
     root: Path,
     expected_root_identity: tuple[int, int] | None = None,
@@ -1974,6 +2018,9 @@ def _validate_owned_session_tree(
             # Live texture edits (B): without this, any reply carrying the document after a
             # texture edit was refused and the editor closed (B pass 4, 2026-11-16).
             entry_count += _validate_owned_texture_edits_tree(item, owned_root)
+            continue
+        if item.is_dir() and not item.is_symlink() and name == _VIEW_CAPTURES_DIR:
+            entry_count += _validate_owned_view_captures(item, owned_root)
             continue
         raise RustMeshProtocolError(f"Unexpected Mesh session entry: {name}")
     if entry_count > _SESSION_MAX_ENTRIES:
@@ -3023,6 +3070,25 @@ def _package_resolved_texture_path(
     return str(resolved) if resolved.is_file() else ""
 
 
+def _is_archive_texture_identity(value: object, field_name: str, text: str) -> bool:
+    """Whether ``text`` is the texture's game archive path, not a file reference.
+
+    A native batch binding keeps the archive path (``character/texture/x.dds``) in
+    ``source_texture_path`` and the file it draws in ``source_dds_path`` or
+    ``preview_texture_path``. The rebase cannot find that archive path inside the
+    leased package, but nothing is missing: only the file fields are checked.
+    """
+
+    if field_name != "source_texture_path" or not text:
+        return False
+    if _native_archive_texture_path(text) != text.replace("\\", "/"):
+        return False
+    return any(
+        str(getattr(value, name, "") or "").strip()
+        for name in ("source_dds_path", "preview_texture_path")
+    )
+
+
 def _rebase_rust_material_input_paths(
     value: object,
     package_root: Path | None,
@@ -3030,6 +3096,7 @@ def _rebase_rust_material_input_paths(
     require_package_root: bool,
     declared_texture_paths: frozenset[str],
     owned_texture_aliases: Mapping[str, str],
+    counts_as_rejected: Callable[[str], bool] = lambda _current: True,
 ) -> tuple[object, int, int]:
     updates: dict[str, str] = {}
     rejected_count = 0
@@ -3048,7 +3115,11 @@ def _rebase_rust_material_input_paths(
         )
         if current and rebased != current:
             updates[field_name] = rebased
-            rejected_count += int(not rebased)
+            rejected_count += int(
+                not rebased
+                and not _is_archive_texture_identity(value, field_name, current)
+                and counts_as_rejected(current)
+            )
     if not updates:
         return value, 0, rejected_count
     if is_dataclass(value):
@@ -3072,8 +3143,27 @@ def _rebase_rust_preview_texture_paths(
     *,
     stop_event: threading.Event | None = None,
     extra_texture_roots: Sequence[Path] = (),
+    tolerate_external_files: bool = False,
 ) -> tuple[int, str]:
+    """Keep only texture paths the leased package owns or declares; blank the rest.
+
+    The reason names texture references that were missing or outside the lease.
+    With ``tolerate_external_files`` a reference to a file that exists outside the
+    lease is still blanked but not reported: a part bound to a Preview Core
+    material draws through that graph, which carries its own textures, as the
+    single-file open has always done with the archive worker's prepared files.
+    """
     require_package_root = bool(str(material_package_path or "").strip())
+
+    def counts_as_rejected(current: str) -> bool:
+        if not tolerate_external_files:
+            return True
+        try:
+            source = Path(current).expanduser()
+            return not (source.is_absolute() and source.is_file())
+        except (OSError, RuntimeError, ValueError):
+            return True
+
     package_root, unavailable_reason = _rust_material_package_root(
         material_package_path
     )
@@ -3118,7 +3208,7 @@ def _rebase_rust_preview_texture_paths(
                                 setattr(submesh, companion, basenames[0])
                     setattr(submesh, attribute, rebased)
                     rebased_count += 1
-                    rejected_count += int(not rebased)
+                    rejected_count += int(not rebased and counts_as_rejected(current))
             inputs = tuple(
                 getattr(submesh, "preview_material_texture_inputs", ()) or ()
             )
@@ -3133,6 +3223,7 @@ def _rebase_rust_preview_texture_paths(
                     require_package_root=require_package_root,
                     declared_texture_paths=declared_texture_paths,
                     owned_texture_aliases=owned_texture_aliases,
+                    counts_as_rejected=counts_as_rejected,
                 )
                 updated_inputs.append(updated)
                 rebased_count += count
@@ -5342,6 +5433,7 @@ def _mesh_synthesized_texture_overrides(
     stop_event: threading.Event | None,
     synthesis_state: _RustMaterialSynthesisState,
     protected_keys: frozenset[tuple[int, int, str]] = frozenset(),
+    bake_layers_at_canvas: bool = False,
 ) -> dict[tuple[int, int, str], Path]:
     """Prepare independent materials in bounded batches, retaining owner order."""
     lods = _mesh_lods(mesh)
@@ -5360,7 +5452,7 @@ def _mesh_synthesized_texture_overrides(
         return _mesh_synthesized_texture_overrides_serial(
             mesh, synthesis_root, expected_root_identity=expected_root_identity,
             stop_event=stop_event, synthesis_state=synthesis_state, protected_keys=protected_keys,
-            budget=budget,
+            budget=budget, bake_layers_at_canvas=bake_layers_at_canvas,
         )
     _raise_if_texture_copy_cancelled(stop_event)
     _validate_rust_material_synthesis_tree(synthesis_root, expected_root_identity)
@@ -5395,6 +5487,7 @@ def _mesh_synthesized_texture_overrides(
                                          if lod == lod_index and owner in owners),
                 # A job running alone admits its materials one at a time.
                 budget=budget if solo else None,
+                bake_layers_at_canvas=bake_layers_at_canvas,
             )
             return local, local_state
         finally:
@@ -5471,6 +5564,7 @@ def _mesh_synthesized_texture_overrides_serial(
     synthesis_state: _RustMaterialSynthesisState,
     protected_keys: frozenset[tuple[int, int, str]] = frozenset(),
     budget: _RustMaterialSynthesisBudget | None = None,
+    bake_layers_at_canvas: bool = False,
 ) -> dict[tuple[int, int, str], Path]:
     """Compile authoritative PAC graphs and encode only renderer-safe channels.
 
@@ -5538,6 +5632,7 @@ def _mesh_synthesized_texture_overrides_serial(
                 # Only resolved channels are read below; per-layer maps and
                 # packaged copies would just occupy the aggregate limit.
                 resolved_outputs_only=True,
+                bake_layers_at_canvas=bake_layers_at_canvas,
             )
         except RunCancelled as exc:
             raise RustMeshCancellationError(
@@ -5761,6 +5856,7 @@ def _mesh_texture_payloads(
     material_package_path: object = "",
     preview_texture_overrides: Mapping[tuple[int, int, str], Path] | None = None,
     enable_material_synthesis: bool = True,
+    bake_layers_at_canvas: bool = False,
 ) -> list[dict[str, object]]:
     lods = _mesh_lods(mesh)
     material_synthesis = synthesis_state or _RustMaterialSynthesisState()
@@ -5807,6 +5903,7 @@ def _mesh_texture_payloads(
                     stop_event=stop_event,
                     synthesis_state=material_synthesis,
                     protected_keys=frozenset(),
+                    bake_layers_at_canvas=bake_layers_at_canvas,
                 )
                 synthesized.update(canonical)
                 generated_binding_count = 0
@@ -6790,6 +6887,18 @@ def _selection_from_payload(payload: object) -> MeshEditSelection:
     )
 
 
+#: The Layers list's Copy targets (copy_selection), in the order a selection's own domain is read.
+_COPY_TARGETS = ("face", "edge", "vertex")
+
+
+def _selection_domain(selection: MeshEditSelection) -> str:
+    """What a selection holds, as the Layers list's Copy names it: faces, then edges, then vertices."""
+
+    holds = (any(items for _part, items in selection.faces_by_submesh) or bool(selection.source_indices),
+             any(items for _part, items in selection.edges_by_submesh), True)
+    return _COPY_TARGETS[holds.index(True)]
+
+
 def _require_argument_keys(
     args: Mapping[str, object],
     allowed: frozenset[str],
@@ -7359,6 +7468,16 @@ def _copy_shadow_morph_profiles(
         return None, _directory_fingerprint(None)
     destination = session_root / "mesh_slider_profiles"
     with mesh_morph_profile_lock(source):
+        if source.is_dir():
+            sizes = [item.stat().st_size for item in source.rglob("*") if item.is_file()]
+            if (len(sizes) > PROFILE_MAX_ENTRIES or any(size > PROFILE_MAX_FILE_BYTES for size in sizes)
+                    or sum(sizes) > PROFILE_MAX_TOTAL_BYTES):
+                # Said here, before the editor starts; the editor would refuse the folder and close.
+                raise RustMeshValidationError(
+                    f"The Mesh Editor cannot open with this slider profile library ({source}): it allows "
+                    f"{PROFILE_MAX_ENTRIES} files, each up to {PROFILE_MAX_FILE_BYTES // (1024 * 1024)} MiB and "
+                    f"{PROFILE_MAX_TOTAL_BYTES // (1024 * 1024 * 1024)} GiB in total. Move some profiles out "
+                    "of that folder.")
         source_existed, source_files, base_fingerprint = _capture_owned_profile_tree(source)
         if source_existed:
             _write_owned_profile_tree(destination, source_files)
@@ -7795,6 +7914,62 @@ def _prepare_shadow_mesh_materials(
     return preview_material_binding_count, texture_unavailable_reason
 
 
+def _bind_item_set_file_preview_core_materials(
+    mesh,
+    contexts,
+    authoritative_service,
+    authoritative_session_id: str,
+    session_root: Path,
+    stop_event,
+):
+    """Give one file of a view-only set open, ``contexts[0]``, its Preview Core layers.
+
+    Opened from an Item Finder set (Browse's Mesh button with the set in scope), the
+    files had no material package: Browse's is the whole set's, so the editor resolved
+    their materials itself and baked every tiled layer into one 256 px map per part
+    (Fredric, 2026-11-23). The editable file and each reference piece are bound as an
+    editable set binds its pieces: from Browse's set package, else from the file's own
+    Preview Core job. Returns that binding's lease, which the caller holds while the
+    layers are read, or None when neither binds; the mesh's materials stay as they were.
+    """
+    from cdmw.domain.cancellation import RunCancelled
+    from cdmw.services.mesh_item_set_editing import (
+        item_set_material_cache,
+        lookup_item_set_browse_material_package,
+    )
+    from cdmw.services.mesh_preview_material_source import (
+        bind_item_set_piece_from_preview_core_package,
+        load_preview_core_set_package,
+        prepare_item_set_material_source,
+    )
+
+    if not contexts:
+        return None
+    cache = item_set_material_cache(Path(session_root))
+    try:
+        package_path = lookup_item_set_browse_material_package(authoritative_service, authoritative_session_id)
+        set_package = (
+            load_preview_core_set_package(package_path, cache_root=cache, stop_event=stop_event)
+            if package_path else None
+        )
+        try:
+            lease = bind_item_set_piece_from_preview_core_package(mesh, contexts[0], set_package, stop_event)
+        finally:
+            if set_package is not None:
+                set_package.lease.release()  # the piece holds its own lease
+        if lease is None:
+            lease = prepare_item_set_material_source(
+                mesh, contexts[0], cache, stop_event, require_existing_inputs=False,
+            )
+    except (RunCancelled, RustMeshCancellationError):
+        raise
+    except Exception:
+        _LOGGER.warning("item_set_primary_preview_core_binding_failed path=%s", getattr(mesh, "path", ""),
+                        exc_info=True)
+        return None
+    return lease
+
+
 def _configure_shadow_session_seed(
     shadow_service: MeshService,
     shadow_view,
@@ -7902,6 +8077,12 @@ class RustMeshAuthoringSession:
     acknowledged_morph_profile_fingerprint: str = ""
     max_state_document_bytes: int = 0
     pending_replacement: object | None = None
+    # Token of a pending import that Import custom hair mesh started. Applying
+    # it converts the hair in the same history step; cancelling leaves it as is.
+    pending_hair_import_token: str = ""
+    # Why Add New Barber Hairstyle would refuse this session's donor ("" when it
+    # would not); None until Hair setup has checked it.
+    hair_additive_problem: str | None = None
     replacement_comparison: str = "edit"
     # What the last applied import did with its weights, shown under the parts.
     replacement_weight_notes: tuple[str, ...] = ()
@@ -7913,10 +8094,13 @@ class RustMeshAuthoringSession:
     #: Which set files open read-only and why, said before the editor shows (P5).
     item_set_budget_notice: str = ""
     prepared_item_set_materials: object | None = field(default=None, repr=False)
+    #: A view-only set open's editable file: the lease on the Preview Core package its
+    #: parts' layers are read from, held while the session lives.
+    item_set_primary_material_lease: object | None = field(default=None, repr=False)
     # The first morph query runs beside manifest writing; state_payload takes it.
     morph_state_prefetch: tuple[threading.Thread, dict[str, object]] | None = field(default=None, repr=False)
     #: Milliseconds per stage of the open, for the runtime record (P4 V3).
-    open_stage_ms: dict[str, float] = field(default_factory=dict, repr=False)
+    open_stage_ms: dict[str, float | str] = field(default_factory=dict, repr=False)
     #: P4 V3: the editor opens before the morph query, which holds the native
     #: service for about two seconds; ``query_deferred_morph_state`` sends it later.
     defer_morph_state: bool = field(default=False, repr=False)
@@ -8033,12 +8217,24 @@ class RustMeshAuthoringSession:
                 and (replacement_state is None or replacement_state.neutral_appearance is None)
             )
             preview_material_binding_count = 0
+            # A view-only set open binds its editable file as an editable set binds
+            # its pieces; an editable set does that itself below.
+            bind_set_primary = bool(item_set_contexts) and not edit_item_set
+            item_set_primary_lease = None
             if materials_after_open:
                 pass
             elif geometry_layer_seed.get("archive_refit_context") is None:
                 preview_material_binding_count, texture_unavailable_reason = _prepare_shadow_mesh_materials(
                     shadow_mesh, preview_context, texture_unavailable_reason, stop_event,
                 )
+                if bind_set_primary:
+                    item_set_primary_lease = _bind_item_set_file_preview_core_materials(
+                        shadow_mesh, item_set_contexts, authoritative_service, authoritative_session_id,
+                        session_root, stop_event,
+                    )
+                    if item_set_primary_lease is not None:
+                        preview_material_binding_count = count_dotnet_own_material_bindings(shadow_mesh)
+                        texture_unavailable_reason = ""
             else:
                 preview_material_binding_count = count_dotnet_own_material_bindings(shadow_mesh)
             neutral_appearance = authoritative_session.neutral_appearance
@@ -8151,6 +8347,14 @@ class RustMeshAuthoringSession:
                 preview_material_binding_count, texture_unavailable_reason = _prepare_shadow_mesh_materials(
                     adopted, preview_context, texture_unavailable_reason, stop_event,
                 )
+                if bind_set_primary:
+                    item_set_primary_lease = _bind_item_set_file_preview_core_materials(
+                        adopted, item_set_contexts, authoritative_service, authoritative_session_id,
+                        session_root, stop_event,
+                    )
+                    if item_set_primary_lease is not None:
+                        preview_material_binding_count = count_dotnet_own_material_bindings(adopted)
+                        texture_unavailable_reason = ""
                 mark("shadow_materials_after_open")
             if neutral_appearance is not None:
                 shadow_session = shadow_service._session(shadow_view.session_id)
@@ -8214,6 +8418,7 @@ class RustMeshAuthoringSession:
                 bounded_item_set_references=bounded_item_set_references,
                 item_set_budget_notice=item_set_budget_notice,
                 prepared_item_set_materials=prepared_item_set_materials,
+                item_set_primary_material_lease=item_set_primary_lease,
                 handoff_target=str(getattr(authoritative_session, "handoff_target", "") or ""),
             )
             if authoritative_morph_root is not None:
@@ -8395,6 +8600,10 @@ class RustMeshAuthoringSession:
             int(reference["byte_length"]),
         )
         return reference
+
+    def _hair_import_pending(self) -> bool:
+        pending = self.pending_replacement
+        return bool(self.pending_hair_import_token) and pending is not None and pending.token == self.pending_hair_import_token
 
     def _preflight_mesh_document_capacity(
         self,
@@ -8890,6 +9099,7 @@ class RustMeshAuthoringSession:
     ) -> None:
         try:
             self._write_initial_manifest_files(stop_event=stop_event, progress=progress)
+            self._hand_over_session_files()
         finally:
             # Never leave a query running against a session whose open failed.
             prefetch = self.morph_state_prefetch
@@ -8898,6 +9108,41 @@ class RustMeshAuthoringSession:
                 started = time.perf_counter()
                 prefetch[0].join()
                 self.open_stage_ms["morph_join_ms"] = round((time.perf_counter() - started) * 1000.0, 1)
+
+    def _hand_over_session_files(self) -> list[str]:
+        """Leave the session folder as the helper's startup check takes it, after the
+        manifest is written (at open and at Retry).
+
+        The helper opens a folder holding only what its manifest declares: the manifest's
+        files, and the files inside each material state it declares. Everything else goes:
+        textures named for an earlier open, material states it does not declare (it takes
+        the original and the active one), a dead helper's transaction files and capture
+        folder. A material state removed here is forgotten, so it is staged again if it
+        is needed. 2026-11-24: after a Retry the original state named textures the old
+        prune had removed, and the editor could not open.
+        """
+
+        manifest = json.loads((self.root / "manifest.json").read_text(encoding="utf-8"))
+        keep = {"manifest.json"} | _manifest_file_names(manifest)
+        for reference in manifest.get("replacement_material_states") or ():
+            state = self.root / str(reference.get("path") or "")
+            if state.is_file():
+                keep |= _manifest_file_names(json.loads(state.read_text(encoding="utf-8")))
+        removed = []
+        for entry in self.root.iterdir():
+            if entry.is_symlink():
+                continue
+            if entry.is_file() and entry.name not in keep:
+                entry.unlink()
+                removed.append(entry.name)
+            elif entry.is_dir() and entry.name == _VIEW_CAPTURES_DIR:
+                shutil.rmtree(entry, ignore_errors=True)
+                removed.append(entry.name)
+        for key, reference in list(self.archive_refit_material_references.items()):
+            if not (self.root / str(reference.get("path") or "")).is_file():
+                del self.archive_refit_material_references[key]
+                self.archive_refit_material_cache.pop(key, None)
+        return sorted(removed)
 
     def _start_morph_state_prefetch(self) -> None:
         """Ask the helper for the morph state while the files are written.
@@ -8935,12 +9180,15 @@ class RustMeshAuthoringSession:
 
         self._require_open()
         self.process_generation = int(process_generation)
+        # A dead helper's half-written transaction and its pictures would fail CDMW's
+        # own check of the folder on the first write below, before anything is pruned.
+        for entry in self.root.iterdir():
+            if entry.is_file() and not entry.is_symlink() and entry.name.startswith(".candidate-"):
+                entry.unlink()
+        shutil.rmtree(self.root / _VIEW_CAPTURES_DIR, ignore_errors=True)
+        # Writing the manifest hands the folder over as the new helper takes it
+        # (_hand_over_session_files).
         self._write_initial_manifest()
-        # The helper opens a session folder holding only what its manifest lists.
-        # The first write's files the new manifest no longer names (textures named
-        # for the first open, the dead helper's transaction files) would make it
-        # refuse the session, so they go.
-        _prune_unlisted_session_files(self.root)
 
     def query_deferred_morph_state(self, done: Callable[[dict[str, object]], None]) -> bool:
         """Ask the morph state of a deferred open in the background (P4 V3).
@@ -9061,6 +9309,9 @@ class RustMeshAuthoringSession:
                     stop_event=stop_event,
                     synthesis_state=material_synthesis,
                     material_package_path=(self.material_package_path if self.shadow_service._session(self.shadow_session_id).archive_refit_context is None else ""),
+                    # The editor shows its parts up close: a tiled layer of a part with no
+                    # Preview Core graph keeps the canvas's density (2026-11-23).
+                    bake_layers_at_canvas=True,
                 )
                 material_presentations = _mesh_material_presentations(
                     prepared_material_mesh,
@@ -9195,12 +9446,22 @@ class RustMeshAuthoringSession:
             len(manifest.get("reference_pieces", ())) + 1, stop_event)
         if companion is not None:
             manifest.setdefault("reference_pieces", []).append(companion)
-        if self.shadow_service._session(self.shadow_session_id).replacement_state is not None:
-            # Reopened replacements already have material snapshots before the
-            # helper starts. Declare their exact files for its initial allowlist.
-            manifest["replacement_material_states"] = list(
-                self.archive_refit_material_references.values()
-            )
+        shadow = self.shadow_service._session(self.shadow_session_id)
+        reopened_context = (shadow.replacement_state is None and shadow.archive_refit_context is not None
+                            and "archive_refit_materials" in manifest["state"])
+        if shadow.replacement_state is not None or reopened_context:
+            # Reopened replacements, and a reopened archive context (a set whose pieces
+            # carry colour or Glow edits), already have material snapshots before the
+            # helper starts. Declare their exact files for its initial allowlist: for a
+            # context, its own original state and the edited one (2026-11-24: undeclared,
+            # the editor refused them and closed).
+            # The helper takes two: the original and the active one (a replacement's
+            # Compare and Undo, and its Glow or colour edits, stage more).
+            active = manifest["state"]["archive_refit_materials"]["key"]
+            own = getattr(shadow.archive_refit_context, "context_id", "base") if reopened_context else "base"
+            references = {key: self.archive_refit_material_references[key] for key in dict.fromkeys((own, active))
+                          if key in self.archive_refit_material_references}
+            manifest["replacement_material_states"] = list(references.values())
             material_key = manifest["state"]["archive_refit_materials"]["key"]
             active_materials = self.archive_refit_material_cache[material_key]
             manifest["textures"] = active_materials["textures"]
@@ -9433,6 +9694,8 @@ class RustMeshAuthoringSession:
         state["emission"] = emission_ui_state(self, state["replacement"])
         from cdmw.services.mesh_shader_controls import shader_controls_ui_state
         state["shader_controls"] = shader_controls_ui_state(self, state["replacement"])
+        from cdmw.services.mesh_material_colours import material_colours_ui_state
+        state["material_colours"] = material_colours_ui_state(self, state["replacement"], state["shader_controls"])
         from cdmw.services.mesh_rust_cloth import cloth_ui_state, physics_detection_ui_state
         state["cloth"] = cloth_ui_state(self, state["replacement"])
         from cdmw.services.mesh_rust_cloth_guides import guide_authoring_ui_state
@@ -9461,6 +9724,14 @@ class RustMeshAuthoringSession:
             material_key = stage_replacement_materials(self, shadow_session.working_mesh, shadow_session.replacement_state)
             if self.replacement_comparison == "original":
                 material_key = "base"
+        else:
+            from cdmw.services.mesh_asset_context import is_item_set
+            if is_item_set(shadow_session.archive_refit_context) and (
+                    shadow_session.archive_refit_context.material_colours or shadow_session.archive_refit_context.emissions
+                    or material_key in self.archive_refit_material_references):
+                from cdmw.services.mesh_material_colours import stage_item_set_colour_preview
+                material_key = stage_item_set_colour_preview(
+                    self, shadow_session.working_mesh, shadow_session.archive_refit_context, material_key)
         if material_key in self.archive_refit_material_references:
             state["archive_refit_materials"] = {"key": material_key, "file": self.archive_refit_material_references[material_key]}
         if material_key in self.archive_refit_material_cache:
@@ -10098,11 +10369,15 @@ class RustMeshAuthoringSession:
                 str(args.get("layer_id", "") or ""),
             )
         elif command == "layer_copy":
-            result = self.shadow_service.copy_selection(
-                self.shadow_session_id,
-                target=str(args.get("target", "face") or "face"),
-                selection=_selection_from_payload(args.get("selection")),
-            )
+            # The Layers list's Copy sends its selection and domain. A copy sent by name (an AI
+            # connection's) carries neither: it copies the session's selection, as Copy would.
+            given = args.get("selection")
+            selection = _selection_from_payload(given) if isinstance(given, Mapping) else None
+            target = str(args.get("target", "") or "")
+            if not target:
+                target = _COPY_TARGETS[0] if selection is not None else _selection_domain(
+                    self.shadow_service.session_view(self.shadow_session_id).selection)
+            result = self.shadow_service.copy_selection(self.shadow_session_id, target=str(target), selection=selection)
         elif command == "layer_paste":
             result = self.shadow_service.paste_selection(self.shadow_session_id)
         elif command.startswith("morph_") or command.startswith("refit_"):
@@ -10184,7 +10459,8 @@ class RustMeshAuthoringSession:
         if (shadow_session.hair_state is not None and not shadow_session.hair_state.payload["converted"]
                 and (command in {"topology", "mesh_action", "import_editable_package", "layer_delete", "layer_paste"}
                      or command.startswith(("morph_", "refit_"))
-                     or command.startswith("replacement_") and command not in {"replacement_compare", "replacement_cancel", "replacement_include"})):
+                     or command.startswith("replacement_") and command not in {"replacement_compare", "replacement_cancel", "replacement_include"}
+                     and not (command == "replacement_apply" and self._hair_import_pending()))):
             raise RustMeshValidationError("Convert hair guides to ordinary geometry before using these mesh operations.")
         if self.replacement_comparison != "edit" and command not in {"state", "replacement_compare", "replacement_cancel"}:
             raise RustMeshValidationError("Return to Edit comparison before changing the mesh.")
@@ -10200,9 +10476,9 @@ class RustMeshAuthoringSession:
             )
         from cdmw.services.mesh_asset_context import is_item_set
         if is_item_set(shadow_session.archive_refit_context) and command in {"import_editable_package", "refit_load_mesh"}:
-            raise RustMeshValidationError("Open one piece separately before loading a Refit source"
-                                          if command == "refit_load_mesh" else
-                                          "Open one piece separately before importing a replacement")
+            if command == "refit_load_mesh":
+                raise RustMeshValidationError("Open one piece separately before loading a Refit source")
+            raise RustMeshValidationError("Open one piece separately before importing a replacement")
         if shadow_session.archive_refit_context is not None and not is_item_set(shadow_session.archive_refit_context) and command in {
             "topology", "layer_delete", "layer_paste", "import_editable_package", "refit_load_mesh",
         }:

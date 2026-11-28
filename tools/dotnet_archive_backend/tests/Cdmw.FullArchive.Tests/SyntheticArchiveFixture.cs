@@ -201,6 +201,37 @@ internal sealed class SyntheticArchiveFixture : IAsyncDisposable
         return fixture;
     }
 
+    /// <summary>
+    /// NPC equipment that ships no PAB, the player rigs it is worn on, and the
+    /// player families' body descriptors that name those rigs (as the game spells
+    /// them, in capitals for some families).
+    /// </summary>
+    public static async Task<SyntheticArchiveFixture> CreateNpcArmourRigsAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"cdmw-full-archive-npc-rigs-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var fixture = new SyntheticArchiveFixture(root);
+        static byte[] Nude(string rig) => Encoding.UTF8.GetBytes($"<BodyPrefabData><SkeletonName FileName=\"{rig}\"/></BodyPrefabData>");
+        await BuildPackageAsync(root, "0009",
+        [
+            ("character/model/3_npc/1_nhm/armor_south/9_upperbody/cd_nhm_00_so_ub_10335.pac", "PAC human NPC"u8.ToArray()),
+            ("character/model/3_npc/5_nom/armor_south/9_upperbody/cd_nom_00_so_ub_00001.pac", "PAC orc NPC"u8.ToArray()),
+            ("character/model/3_npc/8_ndw/armor_south/9_upperbody/cd_ndw_00_so_ub_00001.pac", "PAC dwarf woman NPC"u8.ToArray()),
+            ("character/model/3_npc/15_ntw/armor_south/9_upperbody/cd_ntw_00_so_ub_10001.pac", "PAC tall woman NPC"u8.ToArray()),
+            ("character/model/3_npc/18_ndem/armor_south/9_upperbody/cd_ndem_00_so_ub_20003.pac", "PAC demon NPC"u8.ToArray()),
+            ("character/model/3_npc/3_nxx/armor_south/9_upperbody/cd_nxx_00_so_ub_00001.pac", "PAC unknown NPC family"u8.ToArray()),
+            ("character/identityskeleton.pab", "PAB identity"u8.ToArray()),
+            ("character/model/1_pc/1_phm/phm_01.pab", "PAB human male"u8.ToArray()),
+            ("character/model/1_pc/2_phw/phw_01.pab", "PAB human female"u8.ToArray()),
+            ("character/model/1_pc/19_ppdm/ppdm_01.pab", "PAB demon"u8.ToArray()),
+            ("character/prefab/1_pc/01_phm/nude/phm_00_nude_00_0001.prefabdata_xml", Nude("1_pc/1_phm/PHM_01.pab")),
+            ("character/prefab/1_pc/02_phw/nude/phw_00_nude_00_0001.prefabdata_xml", Nude("1_pc/2_phw/PHW_01.pab")),
+            ("character/prefab/1_pc/05_pom/nude/pom_00_nude_00_0001.prefabdata_xml", Nude("1_pc/1_phm/PHM_01.pab")),
+            ("character/prefab/1_pc/08_pdw/nude/cd_pdw_00_nude_00_0001.prefabdata_xml", Nude("1_pc/2_phw/phw_01.pab")),
+        ]).ConfigureAwait(false);
+        return fixture;
+    }
+
     public static async Task<SyntheticArchiveFixture> CreateOpaquePayloadsAsync()
     {
         var root = Path.Combine(Path.GetTempPath(), $"cdmw-full-archive-opaque-{Guid.NewGuid():N}");
@@ -317,9 +348,21 @@ internal sealed class SyntheticArchiveFixture : IAsyncDisposable
             internalName: "Item_Marni_Laser_Helm",
             localizationId,
             exactModelHash,
-            relatedModelHash);
-        var stringInfo = BuildStringInfo("Icon_Prefab_cd_marni_laser_hel_0001", relatedModelHash);
-        var localization = BuildLocalization(localizationId, "Synthetic Blade");
+            relatedModelHash)
+            // A second item that shares the helm's name tokens but references no
+            // model. Its row holds zero bytes, as every real row does; nothing may
+            // read that as a StringInfo key and give it the helm's models.
+            .Concat(BuildItemInfo(
+                itemId: 1235,
+                internalName: "Item_Marni_Laser_Boots",
+                "12345679",
+                0x77777777,
+                0x88888888))
+            .ToArray();
+        var stringInfo = BuildStringInfo("Icon_Prefab_cd_marni_laser_hel_0001");
+        var localization = BuildLocalization(localizationId, "Synthetic Blade")
+            .Concat(BuildLocalization("12345679", "Synthetic Boots"))
+            .ToArray();
 
         await BuildPackageAsync(
             root,
@@ -759,13 +802,23 @@ internal sealed class SyntheticArchiveFixture : IAsyncDisposable
         return output.ToArray();
     }
 
-    private static byte[] BuildStringInfo(string value, uint storedHash)
+    /// <summary>
+    /// StringInfo rows as the current game writes them: four zero bytes, the key
+    /// (the text's hash), one zero byte, the length, then the text. The next row
+    /// therefore starts with zero bytes right after the text.
+    /// </summary>
+    private static byte[] BuildStringInfo(params string[] values)
     {
         using var output = new MemoryStream();
-        var bytes = Encoding.UTF8.GetBytes(value);
-        WriteUInt32(output, checked((uint)bytes.Length));
-        output.Write(bytes);
-        WriteUInt32(output, storedHash);
+        foreach (var value in values.Append("Trailing_Row"))
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            WriteUInt32(output, 0);
+            WriteUInt32(output, Cdmw.FullArchive.Core.ArchiveNameIndexBuilder.ModelNameHash(value));
+            output.WriteByte(0);
+            WriteUInt32(output, checked((uint)bytes.Length));
+            output.Write(bytes);
+        }
         return output.ToArray();
     }
 
