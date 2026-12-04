@@ -654,6 +654,7 @@ def _indexed_3840_table(rows, width=4, count_width=2):
 def test_indexed_3840_index_zero_rows_work_in_portable_package_and_usable_search(tmp_path):
     from cdmw.core.item_layout import replace_layout_fields
     from cdmw.domain.new_item.spec import ItemGroupsChoice, Placement, PlacementKind
+    from cdmw.services.dmm_dlc_tables import plan_for_dmm
     from cdmw.services.independent_item_dlc import portable_package
     from cdmw.services.independent_item_package import dlc_content, from_plan, stock_snapshot
     from cdmw.services.new_item_template_search import USABLE_ITEMS_CATEGORY, build_template_search_catalogue
@@ -726,3 +727,10 @@ def test_indexed_3840_index_zero_rows_work_in_portable_package_and_usable_search
     assert dlc_content(written.dependencies) == ('dlc_01',)
     package, differences = portable_package(written, owner)
     assert differences == () and not dlc_content(package.dependencies)
+
+    folded, targets = plan_for_dmm(plan, snapshot.payload)
+    shop, = [target for target in targets if target["file"] == "storeinfo.pabgb"]
+    intent, = shop["intents"]
+    assert intent["field"] == "stock_data_list"
+    assert [intent["new"]["value"][key] for key in ("lookup_a", "lookup_b", "lookup_c")] == [None] * 3
+    assert ROOT + "storeinfo.staticinfobody" not in folded.loose_files

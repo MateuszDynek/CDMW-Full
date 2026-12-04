@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import math
 import struct
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Iterable, Mapping, Optional, Sequence
@@ -978,6 +979,130 @@ def retarget_projectile_event(data: bytes, animation: int, event: int, projectil
         payload = frame_event_at(chart, data, ref)
     return _patch_fields(data, chart, [(payload.offset + FRAME_EVENT_HEADER_SIZE, "I", projectile_key)],
                          projectile_layout=True)
+
+
+def clone_wound_projectile_events(data: bytes, animation: int, event_indices: Sequence[int], *,
+                                  source_token: int, target_token: int) -> bytes:
+    """Add a complete Wound family with private conditions in one 2.06 animation.
+
+    Only the two qualified Wound condition programs and shot/key combinations
+    are supported. Existing buffer-relative references and condition indices
+    remain valid because all three shared buffers grow at their ends.
+    """
+    if any(type(token) is not int or not 0 < token < 0xFFFFFFFF
+           for token in (source_token, target_token)) or source_token == target_token:
+        raise ActionChartError("Wound cloning requires distinct, non-sentinel u32 tokens")
+    selected = tuple(event_indices)
+    if len(selected) != 6 or any(type(index) is not int for index in selected) or len(set(selected)) != 6:
+        raise ActionChartError("Select exactly six distinct Wound event references")
+
+    data = bytes(data)
+    chart = decode_projectile_chart(data)
+    if not 0 <= animation < len(chart.animations):
+        raise ActionChartError(f"animation {animation} does not exist")
+    refs = chart.animations[animation].events
+    if not all(0 <= index < len(refs) for index in selected):
+        raise ActionChartError("Wound event reference is outside the animation")
+    if len(refs) + len(selected) > 0xFF:
+        raise ActionChartError("Wound clone exceeds the animation's u8 event count")
+    times = tuple(ref.begin for ref in refs)
+    if not all(math.isfinite(value) for value in times) or tuple(sorted(times)) != times:
+        raise ActionChartError("Wound cloning requires chronological animation references")
+    donors = tuple(refs[index] for index in sorted(selected))
+    if len({ref.dword_offset for ref in donors}) != 6 or len({(ref.begin, ref.end) for ref in donors}) != 1:
+        raise ActionChartError("Wound donors must be six distinct payloads at one time")
+
+    spans = {span.name: span for span in chart.spans}
+    bytecode = spans.get("conditionInstanceArray bytecode")
+    indices = spans.get("conditionInstanceArray indices")
+    if bytecode is None or indices is None or bytecode.size % 4:
+        raise ActionChartError("Invalid Wound condition tables")
+    words = struct.unpack_from(f"<{bytecode.size // 4}I", data, bytecode.offset)
+    links = struct.unpack_from(f"<{indices.count}H", data, indices.offset)
+    if max(links) >= len(words):
+        raise ActionChartError("Condition index points outside the bytecode")
+    starts = sorted(set(links))
+    term_ends = dict(zip(starts, (*starts[1:], len(words))))
+    if any(words[start:start + 5] == (0x169, 0, target_token, 0, 0xFFFFFFFF) for start in starts):
+        raise ActionChartError("Target token already has a condition in this chart")
+
+    frame = chart.frame_event_buffer
+    keys = (0x200A817A, 0x7472A49F)
+    programs = {
+        keys[0]: (0x28E, 0x28E, 0xF6, 0x169, 0x290, 0x15E),
+        keys[1]: (0x28E, 0x28E, 0xF6, 0x169, 0x15E),
+    }
+    source_terms = {0xF6: (0xF6, 0, 0, 0, 0), 0x169: (0x169, 0, source_token, 0, 0xFFFFFFFF),
+                    0x28E: (0x28E,), 0x290: (0x290,), 0x15E: (0x15E,)}
+    private_words, private_links = [], []
+    remapped_words, remapped_ranges = {}, {}
+    new_frames, new_refs, selected_keys = bytearray(), [], []
+    for ref in donors:
+        event = frame_event_at(chart, data, ref)
+        if event.kind != PROJECTILE_KIND:
+            raise ActionChartError(f"event {animation}/{ref.sequence} is not Projectile")
+        key, shot = struct.unpack_from("<II", data, event.offset + FRAME_EVENT_HEADER_SIZE)
+        count, start = struct.unpack_from("<HH", data, event.offset + 2)
+        if shot != 0x4A268787 or key not in programs:
+            raise ActionChartError("ProjectileInfo or ShotInfo is outside the qualified Wound family")
+        if start + count > len(links):
+            raise ActionChartError("Wound condition span is outside the index table")
+        program = links[start:start + count]
+        if tuple(words[word] for word in program) != programs[key]:
+            raise ActionChartError("Unsupported Wound condition program or polarity")
+        selected_keys.append(key)
+        if (start, count) not in remapped_ranges:
+            new_start = len(links) + len(private_links)
+            if new_start + count > 0x10000:
+                raise ActionChartError("Wound clone exceeds the u16 condition range")
+            remapped_ranges[start, count] = new_start
+            for word in program:
+                opcode = words[word]
+                term = words[word:term_ends[word]]
+                if term != source_terms[opcode]:
+                    raise ActionChartError(f"Unsupported Wound condition term at word {word}")
+                if word not in remapped_words:
+                    destination = len(words) + len(private_words)
+                    if destination > 0xFFFF:
+                        raise ActionChartError("Wound clone exceeds the u16 condition word index")
+                    remapped_words[word] = destination
+                    private_words.extend((0x169, 0, target_token, 0, 0xFFFFFFFF) if opcode == 0x169 else term)
+                private_links.append(remapped_words[word])
+
+        offset = (frame.size + len(new_frames)) // 4
+        clone = bytearray(data[event.offset:event.offset + FRAME_EVENT_SIZES[PROJECTILE_KIND]])
+        struct.pack_into("<H", clone, 4, remapped_ranges[start, count])
+        new_frames.extend(clone)
+        record = bytearray(data[ref.offset:ref.offset + FRAME_EVENT_INSTANCE_SIZE])
+        struct.pack_into("<I", record, 8, offset)
+        new_refs.append(record)
+    if sorted(selected_keys) != [keys[0]] * 3 + [keys[1]] * 3 or len(remapped_ranges) != 2:
+        raise ActionChartError("Expected two Wound condition ranges with three payloads each")
+
+    insert_at = bisect_right(times, donors[0].begin)
+    records = [bytearray(data[ref.offset:ref.offset + FRAME_EVENT_INSTANCE_SIZE]) for ref in refs]
+    records[insert_at:insert_at] = new_refs
+    for sequence in range(insert_at, len(records)):
+        struct.pack_into("<I", records[sequence], 12, sequence)
+
+    # The loader reads these sections sequentially. Counts delimit each
+    # section. Buffer-relative indices into the original prefixes stay fixed.
+    replacements = [(refs[0].offset - 1, refs[-1].offset + FRAME_EVENT_INSTANCE_SIZE,
+                     bytes([len(records)]) + b"".join(records))]
+    for span, appended, unit in (
+        (bytecode, struct.pack(f"<{len(private_words)}I", *private_words), 1),
+        (indices, struct.pack(f"<{len(private_links)}H", *private_links), 2),
+        (frame, new_frames, 1),
+    ):
+        end = span.offset + span.size
+        size = span.size + len(appended)
+        replacements.append((span.offset - 4, end,
+                             struct.pack("<I", size // unit) + data[span.offset:end] + appended))
+    result = data
+    for start, end, segment in reversed(replacements):
+        result = result[:start] + segment + result[end:]
+    decode_projectile_chart(result)
+    return result
 
 
 def apply_event_edits(data: bytes, edits: Iterable[EventEdit], *, only_this_animation: bool = True,

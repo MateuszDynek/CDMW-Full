@@ -114,3 +114,56 @@ class ProjectileWeaponChartTests(unittest.TestCase):
         invalid = self.native[:PAYLOAD_START + 2] + b"\xFF\xFF" + self.native[PAYLOAD_START + 4:]
         with self.assertRaisesRegex(chart.ActionChartError, "condition span"):
             chart.retarget_projectile_event(invalid, 589, 51, NEW_KEY)
+
+    def test_append_wound_family_preserves_payload_prefix_and_schedule(self):
+        original = self.files["twohandsword_upper.paac"]
+        native = chart.decode_projectile_chart(original)
+        source = (89, 90, 91, 93, 94, 95)
+        edited = chart.clone_wound_projectile_events(original, 1245, source,
+            source_token=0x5DAB7783, target_token=0x47545320)
+        self.assertEqual(edited, chart.roundtrip_projectile_chart(edited))
+        self.assertEqual(len(edited) - len(original), 2042)
+        decoded = chart.decode_projectile_chart(edited)
+        after = decoded.animations[1245].events
+        before = native.animations[1245].events
+        self.assertEqual(tuple(ref.begin for ref in after), tuple(sorted(ref.begin for ref in after)))
+        self.assertEqual(len(after), len(before) + 6)
+        old = native.frame_event_buffer
+        new = decoded.frame_event_buffer
+        self.assertEqual(original[old.offset:old.offset + old.size], edited[new.offset:new.offset + old.size])
+        for index, new_ref in zip(source, after[96:102], strict=True):
+            old_ref = before[index]
+            self.assertEqual((new_ref.begin, new_ref.end, new_ref.condition),
+                             (old_ref.begin, old_ref.end, old_ref.condition))
+            self.assertEqual(chart.event_users(decoded, new_ref), (1245,))
+        self.assertEqual(len(chart.walk_chart_frame_events(decoded, edited)),
+                         len(chart.walk_chart_frame_events(native, original)) + 6)
+
+    def test_append_wound_family_rejects_wrong_source_and_repeat(self):
+        original = self.files["twohandsword_upper.paac"]
+        source = (89, 90, 91, 93, 94, 95)
+        tokens = dict(source_token=0x5DAB7783, target_token=0x47545320)
+        with self.assertRaisesRegex(chart.ActionChartError, "distinct"):
+            chart.clone_wound_projectile_events(original, 1245, (89,) * 6, **tokens)
+        with self.assertRaisesRegex(chart.ActionChartError, "not Projectile"):
+            chart.clone_wound_projectile_events(original, 1245, (89, 90, 91, 92, 93, 94), **tokens)
+        with self.assertRaises(chart.ActionChartError):
+            chart.clone_wound_projectile_events(original[:-1], 1245, source, **tokens)
+        candidate = chart.clone_wound_projectile_events(original, 1245, source, **tokens)
+        with self.assertRaisesRegex(chart.ActionChartError, "already has a condition"):
+            chart.clone_wound_projectile_events(candidate, 1245, source, **tokens)
+
+    def test_append_wound_family_rejects_invalid_condition_graph(self):
+        original = self.files["twohandsword_upper.paac"]
+        native = chart.decode_projectile_chart(original)
+        spans = {span.name: span for span in native.spans}
+        source = (89, 90, 91, 93, 94, 95)
+        tokens = dict(source_token=0x5DAB7783, target_token=0x47545320)
+        bad = bytearray(original)
+        struct.pack_into("<H", bad, spans["conditionInstanceArray indices"].offset, 0xFFFF)
+        with self.assertRaisesRegex(chart.ActionChartError, "outside the bytecode"):
+            chart.clone_wound_projectile_events(bad, 1245, source, **tokens)
+        bad = bytearray(original)
+        struct.pack_into("<I", bad, spans["conditionInstanceArray bytecode"].offset + 4 * 1199, 0xABCDEF12)
+        with self.assertRaisesRegex(chart.ActionChartError, "Unsupported Wound condition term"):
+            chart.clone_wound_projectile_events(bad, 1245, source, **tokens)

@@ -147,6 +147,27 @@ def test_stock_bytes_inverts_stock_value(tmp_path):
         stock_bytes({**value, "effect_list": "x"})
 
 
+def test_indexed_stock_preserves_inline_conditions():
+    import struct
+
+    from cdmw.core.dmm_item_fields import stock_bytes, stock_value
+    from tests.compact_item_fixtures import stock
+
+    item = 1990015
+    legacy = stock(6600, item)
+    # Replace the three DropInfoData condition keys with inline condition spans.
+    drop_condition_offset = 43 + struct.calcsize("<QB")
+    raw = legacy[:drop_condition_offset] + b"\0\1\0\0" + legacy[drop_condition_offset + 12:]
+    # Include a ConditionOptionData with a present wrapper and an absent inner condition.
+    raw = raw[:-13] + b"\1\1\0" + struct.pack("<BII", 1, 7, 8) + raw[-12:]
+
+    value = stock_value(raw)
+    assert [value["value"][key] for key in ("lookup_a", "lookup_b", "lookup_c")] == [None, "hex:0100", None]
+    assert value["value"]["payload"] == {"type": "Disc0", "body": item}
+    assert value["sub_data"] == {"lookup_a": "hex:0100", "flag": 1, "lookup_b": 7, "lookup_c": 8}
+    assert stock_bytes(value) == raw
+
+
 def test_append_stock_renumbers_stock_index_on_dlc_override(tmp_path):
     from types import SimpleNamespace
 
